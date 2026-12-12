@@ -136,6 +136,78 @@ def set_archived(page: str, on: bool) -> bool:
     return True
 
 
+def triage_statuses(data: dict, dec: dict) -> tuple[str | None, list[str | None]]:
+    """The page's mode (None for a diff review) and the status of each finding still open, as the list counts them."""
+    decided, fixed = dec.get('findings') or {}, rereview.fixed(data)
+    if data.get('kind') == 'diff':
+        # No findings of its own: the reviewer's threads (user records of the triage) are what there is to count.
+        return None, [v.get('status') for v in decided.values() if isinstance(v, dict) and v.get('user') is True]
+    mode = store.review_mode(data, dec)
+    # A finding the new commits fixed is not counted: there is nothing left to decide or post for it.
+    statuses = [(decided.get(f['id']) or {}).get('status') for f in data.get('findings', []) if f['id'] not in fixed]
+    # As on the page: a status in the other mode's word counts as undecided.
+    return mode, [None if s == {'fix': 'post', 'post': 'fix'}.get(mode) else s for s in statuses]
+
+
+def finished(page: str) -> bool:
+    """Whether the review on the page is done with, so its checkout can go (``release_checkouts``): a PR review in post
+    mode whose outcome is reached (its review posted at the page's commit and the review session told, or every open
+    finding marked Don't post) and on which nothing runs (a chat reply, drafting, posting, telling, a re-review).
+
+    Drafts that are not posted and told keep it unfinished, as telling resumes the drafting session in its folder. Fix
+    mode, diff reviews, working-tree reviews and pages without a PR are never finished: KEEP_WORKTREES prunes theirs."""
+    data = store.page_data(page) if store.exists(page) else None
+    if not data or data.get('kind') == 'diff' or not data.get('pr'):
+        return False
+    ref = store.reviewed_ref(data)
+    dec = store.load_decisions(store.decisions_path(page)) or {}
+    mode, statuses = triage_statuses(data, dec)
+    if not ref or mode != 'post':
+        return False
+    st = draft.state(page)
+    if st and not (st.get('status') == 'posted' and st.get('told')):
+        return False  # drafting, ready, failed, posting or telling
+    if (rereview.state(page) or {}).get('status') == 'reviewing':
+        return False
+    if any(t.get('pending') for t in (chat.settled(page).get('threads') or {}).values()):
+        return False
+    posted = bool(st) and any(r.get('commit') == ref for r in draft.posted_reviews_recorded(page))
+    return posted or (bool(statuses) and all(s == 'skip' for s in statuses))
+
+
+def checkouts(page: str) -> set[Path]:
+    """The worktrees the page uses: its commit's, every head a re-review moved it from or to, and each folder under
+    ``worktrees/`` a thread or the drafting session ran in."""
+    data = store.page_data(page) or {}
+    rr = rereview.state(page) or {}
+    refs = [store.reviewed_ref(data), rr.get('from'), rr.get('to')]
+    refs += [e.get(k) for e in data.get('rereviewed') or [] if isinstance(e, dict) for k in ('from', 'to')]
+    out = {paths.WORKTREES / r[:12] for r in refs if isinstance(r, str) and len(r) >= 12}
+    dirs = [t.get('cwd') for t in (store.load_chat(page).get('threads') or {}).values() if isinstance(t, dict)]
+    dirs.append((draft.state(page) or {}).get('cwd'))
+    out.update(Path(d) for d in dirs if isinstance(d, str) and d and Path(d).parent == paths.WORKTREES)
+    return out
+
+
+def users(path: Path) -> list[str]:
+    """Every stored page that uses the worktree ``path`` (``checkouts``)."""
+    return [p for p in store.pages() if path in checkouts(p)]
+
+
+def release_checkouts(page: str) -> list[str]:
+    """Remove the page's worktrees once it is finished, each only when every page that uses it is finished too (checked
+    again under the worktree's lock). A later chat on the page rebuilds its commit's worktree at the same path. Returns
+    the folders removed."""
+    if not finished(page):
+        return []
+    root = (store.page_data(page) or {}).get('repo_root')
+    removed = []
+    for path in sorted(p for p in checkouts(page) if p.is_dir()):
+        if store.release_checkout(path, lambda path=path: all(finished(p) for p in users(path)), root):
+            removed.append(str(path))
+    return removed
+
+
 def list_reviews() -> list[dict]:
     """Every stored page, newest first, with its triage, chat, last freshness check, whether Claude got it, what runs
     on it now and whether it is archived."""
@@ -148,15 +220,8 @@ def list_reviews() -> list[dict]:
             continue
         dec, chat_state, st = store.load_decisions(store.decisions_path(page)) or {}, chat.settled(page), draft.state(page)
         rr = rereview.state(page)
-        decided, fixed = dec.get('findings') or {}, rereview.fixed(data)
-        # A finding the new commits fixed is not counted: there is nothing left to decide or post for it.
-        statuses = [(decided.get(f['id']) or {}).get('status') for f in data.get('findings', []) if f['id'] not in fixed]
-        mode = store.review_mode(data, dec) if data.get('kind') != 'diff' else None
-        # As on the page: a status in the other mode's word counts as undecided.
-        statuses = [None if s == {'fix': 'post', 'post': 'fix'}.get(mode) else s for s in statuses]
-        if data.get('kind') == 'diff':
-            # No findings of its own: the reviewer's threads (user records of the triage) are what there is to count.
-            statuses = [v.get('status') for v in decided.values() if isinstance(v, dict) and v.get('user') is True]
+        fixed = rereview.fixed(data)
+        mode, statuses = triage_statuses(data, dec)
         threads = (chat_state.get('threads') or {}).values()
         owner = dec.get('session_id') or chat_state.get('session_id') or data.get('session_id')
         repo, pr, ref = data.get('repo_name') or '', data['pr'], store.reviewed_ref(data)

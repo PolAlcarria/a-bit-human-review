@@ -257,6 +257,8 @@ class Handler(BaseHTTPRequestHandler):
             tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding='utf-8')
             tmp.replace(target)
         self._json(200, {'ok': True, 'saved_at': data['saved_at']})
+        # Every open finding marked Don't post finishes a review: its checkout goes, after the answer.
+        release_checkouts(name)
 
     def do_POST(self) -> None:
         Handler.last_seen = time.time()
@@ -572,7 +574,21 @@ def cmd_job(spec_path: str) -> int:
             run_send(spec)
     finally:
         path.unlink(missing_ok=True)
+        # The job may have finished the review (posted and told, say): its checkout goes now, not three reviews later.
+        release_checkouts(spec.get('page'))
     return 0
+
+
+def release_checkouts(page: str | None) -> None:
+    """Remove the page's checkouts if the review is finished (``reviews.release_checkouts``). A failure only reaches
+    viewer.log: it never fails the save or the job that asked."""
+    if not isinstance(page, str) or not NAME_RE.match(page):
+        return
+    try:
+        for folder in reviews.release_checkouts(page):
+            log(f'{page}: finished, removed its checkout {folder}')
+    except Exception as exc:  # noqa: BLE001 — the fallback (store.KEEP_WORKTREES) still prunes it later
+        log(f'{page}: releasing its checkout failed: {type(exc).__name__}: {exc}')
 
 
 if __name__ == '__main__':

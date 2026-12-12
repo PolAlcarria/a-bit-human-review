@@ -410,9 +410,9 @@ One thread per finding, stored in `out/<page>/chat.json`; each thread keeps its 
   reply is written. The system prompt tells it to lead with the answer and to put drafted PR comments in a fenced
   `comment` block, which the page offers as "use as note".
 - **Reviewed code**: when the page shows a commit, the chat runs inside a git worktree of that commit under
-  `worktrees/<sha12>` (the 3 most recent are kept), so its tools read exactly the reviewed code. Working-tree reviews
-  run in the repo itself. On a PR page the worktree is on the PR's head branch, so `git worktree list` shows its name
-  and you can commit and push from that folder. The page saves the branch name at render (`head_branch`,
+  `worktrees/<sha12>`, so its tools read exactly the reviewed code (how long it stays: **Finished reviews** below).
+  Working-tree reviews run in the repo itself. On a PR page the worktree is on the PR's head branch, so `git worktree
+  list` shows its name and you can commit and push from that folder. The page saves the branch name at render (`head_branch`,
   `cross_repo`); pages rendered before 0.5.1 look it up once with `gh pr view`. `store.review_checkout()` first runs
   `git fetch origin <branch>` (a failure is fine: a merged PR's branch is often deleted), then:
   - the branch does not exist locally: it is created at the reviewed commit, tracking `origin/<branch>` when that exists;
@@ -424,8 +424,29 @@ One thread per finding, stored in `out/<page>/chat.json`; each thread keeps its 
   Anything else stays detached, as for a commit page without a PR, and `viewer.log` gets one line saying why: the
   PR is cross-repository, gh could not name the branch, the branch is checked out in your own checkout (or in an
   older worktree with uncommitted changes), the branch has commits the reviewed commit lacks, or git refused the
-  checkout (a local `feat` blocks `feat/x`). Pruning never removes a worktree with uncommitted changes (ignored files do
-  not count), nor one whose detached HEAD has commits no branch, tag or remote ref holds; it logs that it kept it. Each
+  checkout (a local `feat` blocks `feat/x`).
+- **Finished reviews** give their worktree back at once, so it does not linger (Orca shows each one as a sleeping
+  workspace). A page is finished (`reviews.finished()`) when both hold:
+  - its outcome is reached: its review was posted at the page's commit (`posted.json` has a review whose `commit` is
+    the page's) and `drafts.json` says posted with `told` recorded (told or not); or the page is in post mode, has at
+    least one open finding, and every open finding is Don't post (findings a re-review found fixed do not count, as on
+    the list);
+  - nothing runs on it: no chat reply pending, no drafting, posting or telling, no re-review. Drafts that exist and are
+    not posted and told keep the page unfinished, since telling resumes the drafting session in that folder.
+
+  Fix-mode pages, diff reviews, working-tree reviews and commit pages without a PR are never finished. Two moments ask
+  for the release (`reviews.release_checkouts()`): every job worker once it returns (`triage.cmd_job`: a reply, a
+  draft, a post and its tell, a re-review), and a triage save, after its answer (the last finding marked Don't post). A
+  page's worktrees are its commit's, each head a re-review moved it from or to, and each folder under `worktrees/` a
+  thread or the drafting session ran in. Each goes only when every stored page that uses it is finished, checked again
+  under the worktree's lock (`worktrees/.locks/<sha12>.lock`), which `store.review_checkout()` also holds while it checks
+  or builds the folder; a worktree whose lock is held stays. A chat on a finished page builds its worktree again at the
+  same path, so the thread's folder stays valid, and the release after the reply removes it again. A release that fails
+  only writes a `viewer.log` line: the save or the job still succeeds.
+- **Pruning** is the fallback for reviews that are never finished: when a new worktree is built, all but the 3 newest
+  go (`store.KEEP_WORKTREES`), skipping one whose lock is held. Neither pruning nor a release removes a worktree with
+  uncommitted changes (ignored files do not count), nor one whose detached HEAD has commits no branch, tag or remote ref
+  holds; `viewer.log` says it kept it, once per reason (the reason is kept in `worktrees/.locks/<sha12>.kept`). Each
   worktree is removed through its own repository, since `worktrees/` holds those of every reviewed repo. The local
   branches stay: their commits are safe.
 - **Context mode** (⚙ panel, `settings.json`): `finding` starts a fresh session that knows only the finding; `fork` runs
@@ -441,9 +462,10 @@ One thread per finding, stored in `out/<page>/chat.json`; each thread keeps its 
 - **After a re-review**: each thread on a finding gets one line from the page (`role: system`): "Re-reviewed at
   f48a8e88: still applies. This chat read the code at a6ee6e66…". The thread's next message tells Claude first that the
   code moved, what the re-review found, and where the new head is checked out. The thread's session stays, and so does
-  its folder while it exists (the new head's worktree is added with `--add-dir`). A thread whose worktree was pruned
-  (the "Reviewed code" bullet keeps 3) resumes in the page's current checkout instead, which becomes the thread's folder
-  from then on; `viewer.log` notes it once. When Claude cannot start, the reply names the missing path or program.
+  its folder while it exists (the new head's worktree is added with `--add-dir`). The old head's worktree goes once
+  the page that moved off it is finished and no unfinished page uses it (**Finished reviews**), else by pruning. A
+  thread whose worktree is gone resumes in the page's current checkout instead, which becomes the thread's folder from
+  then on; `viewer.log` notes it once. When Claude cannot start, the reply names the missing path or program.
 
 ## Freshness
 
@@ -484,7 +506,8 @@ processes**: `finding_viewer.py job out/specs/jobs/<job>.json`, started like `re
 to `viewer.log`). A server restart or shutdown never kills them. The server writes the job's state, starts the worker
 (`jobs.spawn()`), records its pid at once, reads the state on every poll and stops the worker on request; the worker
 writes its own progress and result (`draft.run_draft()`, `draft.run_post()`, `chat.run()`, `rereview.run()`,
-`handoff.run_send()`) and deletes its spec. Drafting and re-reviewing run their fork through the same
+`handoff.run_send()`) and deletes its spec, then releases the page's worktree if the job finished the review
+([Side chat](#side-chat), **Finished reviews**). Drafting and re-reviewing run their fork through the same
 `draft.run_fork()`. Every Claude transcript this tool deletes is one it started: a draft or re-review fork, the session
 of a first chat message that was stopped or whose worker died, or the relay session of Send fixes. With the
 `delete_forks` setting false, all of them are kept (`sessions.delete_session`).

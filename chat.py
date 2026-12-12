@@ -388,7 +388,8 @@ def _run(claude: str, page: str, fid: str, job: str, prompt: str, resume: str | 
     if mode == 'fork' and not resume and not fork:
         mode = 'finding'
         notice = "_The review session's transcript wasn't found, so this thread has the finding only._\n\n"
-    # A thread's saved folder can be a worktree pruned since (store.KEEP_WORKTREES): resume in the page's checkout.
+    # A thread's saved folder can be a worktree removed since (a finished review released it, or store.KEEP_WORKTREES
+    # pruned it): resume in the page's checkout.
     kept = resume and saved_cwd and Path(saved_cwd).is_dir()
     cwd = saved_cwd if kept else fork[1] if fork else checkout
     if resume and saved_cwd and not kept:

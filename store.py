@@ -4,18 +4,23 @@ version a hand-off records, and a checkout of exactly the reviewed code.
 """
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import json
 import os
 import re
 import shutil
 import subprocess
 from pathlib import Path
+from typing import Callable, Iterator
 
 import config
 import paths
 import titles
 
 KEEP_WORKTREES = 3
+# One lock file per worktree, and the reason last logged for keeping it, beside the worktrees and never one of them.
+WORKTREE_LOCKS = paths.WORKTREES / '.locks'
 PR_TITLE_RE = re.compile(r'PR #(\d+)')
 
 _page_cache: dict[str, tuple[float, dict]] = {}
@@ -180,10 +185,19 @@ def review_checkout(data: dict) -> tuple[str, bool]:
     if not ref:
         return root, False
     path = paths.WORKTREES / ref[:12]
+    # Held while the folder is checked or built: a release of a finished page (release_checkout) waits for nothing, so
+    # it cannot remove the folder between this check and its use, nor race a rebuild at the same path.
+    with worktree_lock(path) as held:
+        if not held:
+            return root, False
+        return _checkout(root, data, ref, path)
+
+
+def _checkout(root: str, data: dict, ref: str, path: Path) -> tuple[str, bool]:
     if (path / '.git').exists():
         os.utime(path)
         return str(path), True
-    paths.WORKTREES.mkdir(parents=True, exist_ok=True)
+    (WORKTREE_LOCKS / f'{path.name}.kept').unlink(missing_ok=True)  # a new folder: its own reasons get logged
     subprocess.run(['git', '-C', root, 'worktree', 'prune'], capture_output=True)
     args, branch = ['--detach', str(path), ref], None
     if data.get('pr'):
@@ -281,21 +295,87 @@ def _prepare_branch(root: str, branch: str, ref: str) -> str:
 
 
 def _prune_worktrees(root: str, keep: Path) -> None:
-    """Remove all but the KEEP_WORKTREES newest worktrees (``keep`` counts as one), never one that would lose work
-    (``_unsaved_work``). Local branches stay: their commits are safe. The folder holds worktrees of every reviewed repo,
-    so each is removed through its own repository."""
-    trees = sorted((p for p in paths.WORKTREES.iterdir() if p.is_dir() and p != keep), key=lambda p: p.stat().st_mtime, reverse=True)
+    """Remove all but the KEEP_WORKTREES newest worktrees (``keep`` counts as one): the fallback for reviews that are
+    never finished (``release_checkout`` removes the others sooner). Never one in use (its lock is held), nor one that
+    would lose work (``_remove_worktree``)."""
+    trees = sorted((p for p in paths.WORKTREES.iterdir() if p.is_dir() and p != keep and not p.name.startswith('.')),
+                   key=lambda p: p.stat().st_mtime, reverse=True)
     for old in trees[KEEP_WORKTREES - 1:]:
-        repo = root
-        if (old / '.git').exists():
-            why = _unsaved_work(old)
-            if why:
-                log(f'kept worktree {old}: {why}')
-                continue
-            repo = (git(old, 'rev-parse', '--path-format=absolute', '--git-common-dir') or '').strip() or root
-        if subprocess.run(['git', '-C', repo, 'worktree', 'remove', '--force', str(old)], capture_output=True).returncode:
-            shutil.rmtree(old, ignore_errors=True)
+        with worktree_lock(old, wait=False) as held:
+            if held:
+                _remove_worktree(old, root)
+
+
+def release_checkout(path: Path | str, still: Callable[[], bool], root: str | None = None) -> bool:
+    """Remove the worktree ``path`` (a folder of ``worktrees/``) of a review that is finished, rather than waiting for
+    newer ones to prune it. ``still`` says, under the worktree's lock, whether every page that uses it is still finished;
+    a lock held elsewhere means the folder is being checked out or built for a job, and it stays. Kept, with one
+    viewer.log line, when removing it would lose work. ``root`` is the repository to tidy when the folder is no
+    worktree any more. True when it was removed."""
+    path = Path(path)
+    if path.parent != paths.WORKTREES or path.name.startswith('.') or not path.is_dir():
+        return False
+    with worktree_lock(path, wait=False) as held:
+        if not held or not still():
+            return False
+        return _remove_worktree(path, root)
+
+
+@contextlib.contextmanager
+def worktree_lock(path: Path, wait: bool = True) -> Iterator[bool]:
+    """Hold the lock of the worktree ``path`` (``worktrees/.locks/<sha12>.lock``, between processes and threads alike).
+    Yields True when held; with ``wait`` False, False at once when someone else holds it. The lock files stay: removing
+    one that another process has open would give two holders."""
+    try:
+        WORKTREE_LOCKS.mkdir(parents=True, exist_ok=True)
+        fh = (WORKTREE_LOCKS / f'{path.name}.lock').open('a')
+    except OSError as exc:
+        log(f'worktree {path.name}: no lock ({exc})')
+        yield False
+        return
+    with fh:
+        try:
+            fcntl.flock(fh, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            yield False
+            return
+        yield True
+
+
+def _remove_worktree(tree: Path, root: str | None) -> bool:
+    """Remove a worktree of this tool, holding its lock, unless that would lose work (``_unsaved_work``): then it stays
+    and viewer.log says why, once per reason. Local branches stay: their commits are safe. The folder holds worktrees of
+    every reviewed repo, so each is removed through its own repository (``root`` when the folder is no worktree)."""
+    repo = root
+    if (tree / '.git').exists():
+        why = _unsaved_work(tree)
+        if why:
+            _log_kept(tree, why)
+            return False
+        repo = (git(tree, 'rev-parse', '--path-format=absolute', '--git-common-dir') or '').strip() or root
+    if not repo or subprocess.run(['git', '-C', repo, 'worktree', 'remove', '--force', str(tree)],
+                                  capture_output=True).returncode:
+        shutil.rmtree(tree, ignore_errors=True)
+        if repo:
             subprocess.run(['git', '-C', repo, 'worktree', 'prune'], capture_output=True)
+    (WORKTREE_LOCKS / f'{tree.name}.kept').unlink(missing_ok=True)
+    return not tree.exists()
+
+
+def _log_kept(tree: Path, why: str) -> None:
+    """One viewer.log line for a worktree kept because of ``why``; not again while the reason stays the same, since a
+    finished page asks for its release at every save."""
+    mark = WORKTREE_LOCKS / f'{tree.name}.kept'
+    try:
+        if mark.read_text(encoding='utf-8') == why:
+            return
+    except OSError:
+        pass
+    log(f'kept worktree {tree}: {why}')
+    try:
+        mark.write_text(why, encoding='utf-8')
+    except OSError:
+        pass
 
 
 def _unsaved_work(tree: Path) -> str:
