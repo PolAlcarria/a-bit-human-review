@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-21
+
 ### Changed
 - **A finished review gives its checkout back at once.** Once its review is posted at the page's commit and the review
   session told, or every open finding is marked Don't post, and nothing runs on the page, its `worktrees/<sha12>` is
@@ -19,6 +21,12 @@
   it went to the review body instead of its line. The name is now decoded, for a review and for Check again.
 - **Changed lines are numbered right after a form feed or a Unicode line separator** inside a source line. These counted
   as line breaks, so the markers below them could be off by one, and a commit subject with one was cut in two.
+- **The side chat follows the page's mode.** On a PR page in fix mode, Claude was told "Don't post" or "Post it" and to
+  treat a note as a comment to post word for word, though nothing is posted there. Its first message and its
+  instructions now use the words of the mode in force, also after you switch it.
+- **When `claude` fails to start, the page says why.** If it exited before reading its prompt, the chat, a draft or a
+  re-review showed `BrokenPipeError` instead of its own error message, and the process was not cleaned up.
+- A chat message that is not text gets a 400 instead of a dropped connection.
 
 ## [0.8.0] - 2026-11-24
 

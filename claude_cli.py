@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import tempfile
 import threading
+from contextlib import suppress
 from pathlib import Path
 from typing import Iterator
 
@@ -48,7 +49,9 @@ class Stream:
     """A ``claude -p --output-format stream-json`` child. Iterating it starts the process in ``cwd``, writes ``prompt``
     to its stdin and yields each event it prints, parsed; lines that are not JSON are skipped. A watchdog kills it after
     ``timeout`` seconds. Once the events end, ``failure`` holds what to report when no result came: the end of its
-    stderr, else its exit code. Starting it can raise OSError."""
+    stderr, else its exit code; a child that exits before reading all of ``prompt`` is reported the same way. However
+    the iteration ends (stopping early included), the child is killed if still running, and reaped. Starting it can
+    raise OSError."""
 
     def __init__(self, cmd: list[str], cwd: str | Path, prompt: str, timeout: int) -> None:
         self.cmd, self.cwd, self.prompt, self.timeout = cmd, cwd, prompt, timeout
@@ -60,23 +63,34 @@ class Stream:
             proc = subprocess.Popen(self.cmd, cwd=self.cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                     stderr=stderr, text=True, env=child_env())
             watchdog = threading.Timer(self.timeout, proc.kill)
-            watchdog.start()
-            proc.stdin.write(self.prompt)
-            proc.stdin.close()
-            for line in proc.stdout:
-                try:
-                    ev = json.loads(line)
-                except ValueError:
-                    continue
-                yield ev
-            proc.wait(timeout=10)
-            watchdog.cancel()
-            stderr.seek(0)
             try:
-                tail = stderr.read().strip()[-400:]
-            except ValueError as exc:  # undecodable stderr: the error the callers recorded before, when no result came
-                tail = repr(exc)
-            self.failure = tail or f'claude exited with code {proc.returncode}'
+                watchdog.start()
+                # A child that exited without reading it all breaks the pipe: its output says why.
+                with suppress(BrokenPipeError):
+                    proc.stdin.write(self.prompt)
+                with suppress(BrokenPipeError):
+                    proc.stdin.close()
+                for line in proc.stdout:
+                    try:
+                        ev = json.loads(line)
+                    except ValueError:
+                        continue
+                    yield ev
+                proc.wait(timeout=10)
+                stderr.seek(0)
+                try:
+                    tail = stderr.read().strip()[-400:]
+                except ValueError as exc:  # undecodable stderr: what the callers recorded before, when no result came
+                    tail = repr(exc)
+                self.failure = tail or f'claude exited with code {proc.returncode}'
+            finally:
+                watchdog.cancel()
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait()
+                for pipe in (proc.stdin, proc.stdout):
+                    with suppress(OSError):  # stdin can still hold text the child will never read
+                        pipe.close()
 
 
 def describe_tool(block: dict) -> str:

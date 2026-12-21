@@ -400,14 +400,16 @@ it starts as a hand-off and opens no page.
 
 One thread per finding, stored in `out/<page>/chat.json`; each thread keeps its own `claude` session id and resumes it.
 
-- **First message** carries the review title, the finding text, the reviewer's decision and note, a code excerpt per
-  location (8 lines of padding, 400 lines total; `>` marks flagged lines, `+` added lines) and, if the PR has moved, the
-  freshness warning. Later messages are sent as-is.
+- **First message** carries the review title, the finding text, the reviewer's decision and note (worded for the page's
+  mode, as the hand-off does: [Hand-back](#hand-back-to-claude-the-inject-hook)), a code excerpt per location (8 lines
+  of padding, 400 lines total; `>` marks flagged lines, `+` added lines) and, if the PR has moved, the freshness
+  warning. Later messages are sent as-is.
 - **Process**: a detached worker per message ([Background jobs](#background-jobs)) runs `claude -p --output-format
   stream-json --permission-mode dontAsk`, a read-only tool allowlist (Read, Grep, Glob, `git show/log/diff/blame`, `gh
   pr view/diff`), `--strict-mcp-config`, hooks disabled, the parent session's environment variables removed, a 300 s
   watchdog. The thread's Claude session id is recorded at the `init` event, so the Running panel shows it while the
-  reply is written. The system prompt tells it to lead with the answer and to put drafted PR comments in a fenced
+  reply is written. The system prompt tells it to lead with the answer and follows the page's mode on every message: in
+  post mode drafted PR comments, and in fix mode (where nothing is posted) drafted notes for Claude, go in a fenced
   `comment` block, which the page offers as "use as note".
 - **Reviewed code**: when the page shows a commit, the chat runs inside a git worktree of that commit under
   `worktrees/<sha12>`, so its tools read exactly the reviewed code (how long it stays: **Finished reviews** below).
