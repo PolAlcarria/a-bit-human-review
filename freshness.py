@@ -153,7 +153,8 @@ def _check_branch(root: str, ref: str, github: str | None) -> dict:
                 'reason': 'The checked-out branch does not contain the reviewed commit, so there is nothing to compare.'}
     log = _git(root, 'log', '--reverse', '--format=%H%x1f%s%x1f%an%x1f%cI', f'{ref}..{head}') or ''
     new = []
-    for line in log.splitlines():
+    # Not splitlines(): a commit subject may hold a form feed or U+2028.
+    for line in filter(None, log.split('\n')):
         sha, title, author, date = (line.split('\x1f') + ['', '', '', ''])[:4]
         new.append(_commit_row(sha, title, author, date, f'{github}/commit/{sha}' if github else None))
     return {'status': 'behind', 'head': head, 'new_commits': new,
@@ -172,7 +173,8 @@ def old_side_hunks(patch: str) -> dict[str, dict]:
     def entry(path: str) -> dict:
         return files.setdefault(path, {'ranges': [], 'new': [], 'deleted': False})
 
-    for line in patch.splitlines():
+    # Only '\n' ends a line of a patch: splitlines() would also break a source line at a form feed or U+2028.
+    for line in patch.split('\n'):
         if old_left > 0 or new_left > 0:
             tag = line[:1]
             if tag in ('-', ' '):
@@ -184,11 +186,11 @@ def old_side_hunks(patch: str) -> dict[str, dict]:
             current = None
         elif line.startswith('rename from '):
             # Comes before the ---/+++ lines, and is all a pure rename has.
-            current = entry(line[len('rename from '):].strip())
+            current = entry(store.unquote_path(line[len('rename from '):].strip()))
         elif line.startswith('rename to ') and current is not None:
-            current['to'] = line[len('rename to '):].strip()
+            current['to'] = store.unquote_path(line[len('rename to '):].strip())
         elif line.startswith('--- '):
-            target = line[4:].strip()
+            target = store.unquote_path(line[4:].strip())
             current = None if target == '/dev/null' else entry(target[2:] if target.startswith('a/') else target)
         elif line.startswith('+++ ') and current is not None and line[4:].strip() == '/dev/null':
             current['deleted'] = True

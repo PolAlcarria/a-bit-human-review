@@ -1,9 +1,11 @@
 import support  # noqa: F401  first: points the tool at a scratch environment before it is imported
 
+import subprocess
 import unittest
 
 import freshness as fr
 import render
+import store
 
 BILLING = 'src/app/billing.py'
 
@@ -170,6 +172,115 @@ class HitsTest(unittest.TestCase):
 
     def test_span_after_the_replaced_block_does_not_hit(self):
         self.assertIs(fr.hits(self.ranges, 23, 30), False)
+
+
+def patch_of(old: str, new: str, hunk: str) -> str:
+    """A one-file patch with its ---/+++ names as git writes them."""
+    return f'diff --git {old} {new}\n--- {old}\n+++ {new}\n{hunk}'
+
+
+class QuotedPathTest(unittest.TestCase):
+    """Names git C-quotes in patch headers, read by store.unquote_path in both parsers."""
+
+    def test_unquote_path(self):
+        for written, name in [
+            (r'"caf\303\251.py"', 'café.py'),
+            (r'"say \"hi\".py"', 'say "hi".py'),
+            (r'"back\\slash.py"', 'back\\slash.py'),
+            (r'"a\\303.py"', 'a\\303.py'),
+            (r'"bad\377.py"', 'bad\ufffd.py'),
+            (r'"\a\b\t\n\v\f\r"', '\a\b\t\n\v\f\r'),
+            (r'"número\t1.py"', 'número\t1.py'),
+            ('with space.py', 'with space.py'),
+            ('café.py', 'café.py'),
+            ('/dev/null', '/dev/null'),
+        ]:
+            with self.subTest(written=written):
+                self.assertEqual(store.unquote_path(written), name)
+
+    def test_parse_patch_detail(self):
+        cafe = r'caf\303\251.py"'
+        for case, old, new, hunk, path, status in [
+            ('added', '/dev/null', '"b/' + cafe, '@@ -0,0 +1 @@\n+x\n', 'café.py', 'added'),
+            ('modified', '"a/' + cafe, '"b/' + cafe, '@@ -1 +1 @@\n-x\n+y\n', 'café.py', 'modified'),
+            ('deleted', '"a/' + cafe, '/dev/null', '@@ -1 +0,0 @@\n-x\n', 'café.py', 'deleted'),
+            ('quote', r'"a/q\"q.py"', r'"b/q\"q.py"', '@@ -1 +1 @@\n-x\n+y\n', 'q"q.py', 'modified'),
+            ('backslash and space', '"a/a \\\\ b.py"\t', '"b/a \\\\ b.py"\t', '@@ -1 +1 @@\n-x\n+y\n', 'a \\ b.py',
+             'modified'),
+            ('space', 'a/a b.py\t', 'b/a b.py\t', '@@ -1 +1 @@\n-x\n+y\n', 'a b.py', 'modified'),
+        ]:
+            with self.subTest(case):
+                detail = render.parse_patch_detail(patch_of(old, new, hunk))
+                self.assertEqual(list(detail), [path])
+                self.assertEqual(detail[path]['status'], status)
+
+    def test_old_side_hunks(self):
+        cafe = r'caf\303\251.py"'
+        hunk = '@@ -1 +1 @@\n-x\n+y\n'
+        for case, patch, expected in [
+            ('modified', patch_of('"a/' + cafe, '"b/' + cafe, hunk),
+             {'café.py': {'ranges': [(1, 1)], 'new': [(1, 1)], 'deleted': False}}),
+            ('deleted', patch_of('"a/' + cafe, '/dev/null', '@@ -1 +0,0 @@\n-x\n'),
+             {'café.py': {'ranges': [(1, 1)], 'new': [(0, 0)], 'deleted': True}}),
+            ('pure rename', 'diff --git x y\nrename from "a\\tb.py"\nrename to "q\\"q.py"\n',
+             {'a\tb.py': {'ranges': [], 'new': [], 'deleted': False, 'to': 'q"q.py'}}),
+            ('rename with a change', 'diff --git x y\nrename from "a\\tb.py"\nrename to c d.py\n'
+             '--- "a/a\\tb.py"\n+++ b/c d.py\t\n' + hunk,
+             {'a\tb.py': {'ranges': [(1, 1)], 'new': [(1, 1)], 'deleted': False, 'to': 'c d.py'}}),
+        ]:
+            with self.subTest(case):
+                self.assertEqual(fr.old_side_hunks(patch), expected)
+
+
+# Every character but '\n' that str.splitlines() ends a line at and a source line can hold.
+NOT_NEWLINES = ('\x0b', '\x0c', '\x1c', '\x1d', '\x1e', '\x85', '\u2028', '\u2029')
+
+
+class LineBreakTest(unittest.TestCase):
+    """Only '\n' ends a line of a patch."""
+
+    def test_parse_patch_detail_numbering(self):
+        for char in NOT_NEWLINES:
+            with self.subTest(char=repr(char)):
+                patch = patch_of('a/f.py', 'b/f.py', f'@@ -1,2 +1,3 @@\n a{char} b\n+new{char}+x\n c\n'
+                                 '\\ No newline at end of file\n')
+                detail = render.parse_patch_detail(patch)['f.py']
+                self.assertEqual((detail['added'], detail['removed'], detail['hunks']), ([2], {}, [[1, 3]]))
+
+    def test_old_side_hunks_counts(self):
+        # A line broken in two would use up the hunk early, and the removed '-- c' would read as a file header.
+        for char in NOT_NEWLINES:
+            with self.subTest(char=repr(char)):
+                patch = patch_of('a/f.py', 'b/f.py', f'@@ -1,2 +0,0 @@\n-a{char}-b\n--- c\n@@ -9 +7 @@\n-e\n+f\n')
+                self.assertEqual(fr.old_side_hunks(patch), {
+                    'f.py': {'ranges': [(1, 2), (9, 1)], 'new': [(0, 0), (7, 1)], 'deleted': False}})
+
+
+class RealRepoTest(unittest.TestCase):
+    """load_file and the branch check on what git itself writes."""
+
+    def git(self, *args: str) -> str:
+        return subprocess.run(['git', '-C', str(self.root), '-c', 'user.name=t', '-c', 'user.email=t@t', *args],
+                              capture_output=True, encoding='utf-8', check=True).stdout.strip()
+
+    def commit(self, text: str, message: str) -> str:
+        (self.root / 'café.py').write_text(text, encoding='utf-8')
+        self.git('add', '-A')
+        self.git('commit', '-q', '-m', message)
+        return self.git('rev-parse', 'HEAD')
+
+    def test_non_ascii_file_and_a_subject_with_a_line_separator(self):
+        self.root = support.SCRATCH / 'repo-patch'
+        self.root.mkdir()
+        self.git('init', '-q', '-b', 'main')
+        base = self.commit('one\ntwo\n', 'base')
+        head = self.commit('one\nnew\ntwo\n', 'first\u2028second\x0cthird')
+
+        loaded = render.load_file(self.root, 'café.py', head, base, False, True, None)
+        self.assertEqual((loaded['added'], loaded['hunks']), ([2], [[1, 3]]))
+        new = fr._check_branch(str(self.root), base, None)['new_commits']
+        self.assertEqual([(c['sha'], c['title'], c['author']) for c in new],
+                         [(head, 'first\u2028second\x0cthird', 't')])
 
 
 if __name__ == '__main__':

@@ -22,6 +22,9 @@ KEEP_WORKTREES = 3
 # One lock file per worktree, and the reason last logged for keeping it, beside the worktrees and never one of them.
 WORKTREE_LOCKS = paths.WORKTREES / '.locks'
 PR_TITLE_RE = re.compile(r'PR #(\d+)')
+# A backslash escape in a name git C-quotes: three octal digits (one byte of the name), or one character.
+C_ESCAPE_RE = re.compile(rb'\\([0-7]{3}|.)')
+C_ESCAPES = {b'a': b'\a', b'b': b'\b', b'f': b'\f', b'n': b'\n', b'r': b'\r', b't': b'\t', b'v': b'\v'}
 
 _page_cache: dict[str, tuple[float, dict]] = {}
 
@@ -146,6 +149,21 @@ def git(root: Path | str, *args: str, timeout: int = 20) -> str | None:
     except (OSError, subprocess.TimeoutExpired):
         return None
     return r.stdout if r.returncode == 0 else None
+
+
+def unquote_path(name: str) -> str:
+    """A file name as a patch header writes it, decoded. git C-quotes a name with a double quote, a backslash or a
+    control character in it, and also a non-ASCII one unless core.quotePath is off (``gh pr diff`` cannot turn it off):
+    ``"caf\\303\\251.py"`` is café.py, the octal escapes being its UTF-8 bytes. A name that is not quoted comes back as
+    it is; a/ and b/ prefixes are inside the quotes, so take them off the result."""
+    if len(name) < 2 or name[0] != '"' or name[-1] != '"':
+        return name
+
+    def byte(m: re.Match) -> bytes:
+        code = m.group(1)
+        return bytes([int(code, 8) & 0xFF]) if len(code) == 3 else C_ESCAPES.get(code, code)
+
+    return C_ESCAPE_RE.sub(byte, name[1:-1].encode('utf-8')).decode('utf-8', 'replace')
 
 
 def default_base(root: Path | str) -> str | None:
