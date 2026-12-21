@@ -44,14 +44,14 @@ EXCERPT_MAX_LINES = 400
 READ_ONLY_TOOLS = ['Read', 'Grep', 'Glob', 'Bash(git show:*)', 'Bash(git log:*)', 'Bash(git diff:*)',
                    'Bash(git blame:*)', 'Bash(gh pr view:*)', 'Bash(gh pr diff:*)']
 SYSTEM_PROMPT = """You are in a side chat on a local code-review page. The reviewer is triaging one finding from a \
-code review and deciding whether to post it as a PR comment.
+code review and deciding whether to {deciding}.
 - Lead with the answer. Keep replies short (about 150 words) unless the reviewer asks for more.
 - Check claims against the code before answering. You can read the repository (Read, Grep, Glob, git show/log/diff/\
 blame, gh pr view/diff). You cannot edit files or post anything.
 - {where}
 - The branch's changes: `git diff {merge_base} HEAD -- <path>`.{pr_hint}
 - Run one command per Bash call. Pipes, `;`, `&&` and `$(...)` are blocked, so never combine commands.
-- When the reviewer asks you to draft or reword the PR comment, put only the comment text in a fenced block tagged \
+- When the reviewer asks you to draft or reword {drafted}, put only the {text} text in a fenced block tagged \
 `comment` (```comment ... ```), so the page can offer it as their note."""
 DIFF_SYSTEM_PROMPT = """You are in a side chat on a local diff-review page. The reviewer is reading the changes of \
 their own branch line by line, before any PR exists, and asks about the lines they selected. Most of the code was \
@@ -163,6 +163,8 @@ def snapshot(page: str) -> dict:
 
 
 def start(page: str, fid: str, message: str, note: str | None = None) -> tuple[int, dict]:
+    if not isinstance(message or '', str):
+        return 400, {'error': 'message must be a string'}
     message = (message or '').strip()
     if not message or len(message) > MAX_MESSAGE_CHARS:
         return 400, {'error': f'message must be 1–{MAX_MESSAGE_CHARS} characters'}
@@ -209,20 +211,16 @@ def start(page: str, fid: str, message: str, note: str | None = None) -> tuple[i
 
 
 def first_prompt(page: str, data: dict, finding: dict, message: str, note: str | None = None) -> str:
-    dec = {}
-    try:
-        dec = (json.loads(store.decisions_path(page).read_text()).get('findings') or {}).get(finding['id'], {})
-    except (OSError, ValueError):
-        pass
+    triage = store.load_decisions(store.decisions_path(page)) or {}
+    dec = (triage.get('findings') or {}).get(finding['id'], {})
     if data.get('kind') == 'diff':
         return diff_prompt(data, finding, dec, message, note)
-    # A review with no PR posts nothing (as handoff.summarize says): a skip is won't fix, and a post stored before is
-    # undecided; a note there is never a comment to post word for word.
-    local = not data.get('pr')
-    status = {'skip': "Won't fix" if local else "Don't post", 'fix': 'Fix it in the code (the reviewer\'s own code; not posted)'}
-    if not local:
-        status['post'] = 'Post it'
-    status = status.get(dec.get('status'), 'undecided')
+    # The page's mode (store.review_mode), worded as handoff.summarize does. Fix: nothing is posted, a skip is won't
+    # fix, a stored post is undecided and a note is never a comment to post word for word. Post: a stored fix is
+    # undecided.
+    local = store.review_mode(data, triage) == 'fix'
+    status = ({'skip': "Won't fix", 'fix': 'Fix it in the code (the reviewer\'s own code; not posted)'} if local else
+              {'skip': "Don't post", 'post': 'Post it'}).get(dec.get('status'), 'undecided')
     mine = ("Reviewer's own comment for the PR, to post word for word"
             if not local and dec.get('mode') == 'comment' and dec.get('status') != 'fix' else "Reviewer's note")
     parts = [
@@ -394,10 +392,17 @@ def _run(claude: str, page: str, fid: str, job: str, prompt: str, resume: str | 
     cwd = saved_cwd if kept else fork[1] if fork else checkout
     if resume and saved_cwd and not kept:
         log(f'{page} {fid}: saved cwd {saved_cwd} is gone, running in {cwd}')
+    # SYSTEM_PROMPT's words for the page's mode now, so a resumed thread hears a switch (DIFF_SYSTEM_PROMPT has none).
+    if store.review_mode(data, store.load_decisions(store.decisions_path(page)) or {}) == 'fix':
+        words = {'deciding': 'have it fixed in the code (it is their own code: nothing is posted)',
+                 'drafted': 'their note for Claude (how to fix it, or what to leave alone)', 'text': 'note'}
+    else:
+        words = {'deciding': 'post it as a PR comment', 'drafted': 'the PR comment', 'text': 'comment'}
     system = (DIFF_SYSTEM_PROMPT if data.get('kind') == 'diff' else SYSTEM_PROMPT).format(
         where=where_text(cwd, checkout, is_snapshot, ref),
         merge_base=data.get('merge_base') or store.default_base(checkout) or 'origin/HEAD',
-        pr_hint=f" For the whole PR: `gh pr diff {data['pr']}{repo_flag(data)}`." if data.get('pr') else '')
+        pr_hint=f" For the whole PR: `gh pr diff {data['pr']}{repo_flag(data)}`." if data.get('pr') else '',
+        **words)
     cmd = [claude, '-p', *claude_cli.common_args(), '--output-format', 'stream-json', '--verbose',
            '--allowedTools', *READ_ONLY_TOOLS, '--append-system-prompt', system]
     if is_snapshot and Path(cwd) != Path(checkout):

@@ -205,6 +205,17 @@ class SaveTests(ServerTestCase):
         self.assertEqual(status, 200)
 
 
+class ChatMessageTests(ServerTestCase):
+    def test_post_of_a_message_that_is_not_a_string_is_400(self):
+        page = route_page_name(40)
+        support.write_page(page)
+        for message in (5, True, ['why?'], {'text': 'why?'}):
+            with self.subTest(message=message):
+                status, body = request('POST', f'/api/chat/{page}/C1', {'message': message})
+                self.assertEqual((status, body), (400, {'error': 'message must be a string'}))
+        self.assertFalse((support.OUT / page / 'chat.json').exists())
+
+
 class PageTests(ServerTestCase):
     def test_written_page_is_served_with_a_nonce_csp(self):
         page = page_name(13)
