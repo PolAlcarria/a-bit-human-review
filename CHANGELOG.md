@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+### Changed
+- **A finished review gives its checkout back at once.** Once its review is posted at the page's commit and the review
+  session told, or every open finding is marked Don't post, and nothing runs on the page, its `worktrees/<sha12>` is
+  removed after the job or the save that finished it, instead of staying until three newer reviews push it out. Each
+  leftover worktree showed in Orca as a sleeping workspace. A worktree that another unfinished page uses stays, and so
+  does the old head of a re-review until the page that moved off it is finished. A chat on a finished page builds the
+  checkout again at the same path, and it goes again after the reply. Fix-mode pages, diff reviews, working-tree
+  reviews and pages without a PR are never finished: the newest 3 rule still prunes theirs. The same safety holds for
+  both: never a worktree with uncommitted changes or commits no ref holds, logged once per reason; local branches stay.
+  A lock per worktree (`worktrees/.locks/`) keeps a release or a prune off a worktree being checked out or built.
+
 ## [0.8.0] - 2026-11-24
 
 ### Fixed

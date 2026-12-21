@@ -67,8 +67,8 @@ Three layers: the entry point, the feature modules that do the work, and the sha
 | feature | `parse.py` | The regex parser for markdown reviews |
 | feature | `extract.py` | Claude reading the findings out of any review ([Building a page](behaviour.md#building-a-page-render)) |
 | feature | `render.py` | Building a page: the reviewed repository and commit, the PR's diff, the code at each finding, the page's mode (`review_mode`) ([Building a page](behaviour.md#building-a-page-render)); owns `out/<page>/review.json` and `out/<page>/page.html`, `out/latest.html`, `out/specs/` and `clones/` |
-| feature | `triage.py` | The localhost server and its routes ([The server](behaviour.md#the-server)); `cmd_job`, where a detached worker starts; holds `SERVER_VERSION`, a hash of the code |
-| feature | `reviews.py` | The stored pages: the list, the page template assembled from `web/`, archive and delete; owns `out/archived.json` |
+| feature | `triage.py` | The localhost server and its routes ([The server](behaviour.md#the-server)); `cmd_job`, where a detached worker starts; the two moments that release a finished review's worktree (after a job, after a triage save); holds `SERVER_VERSION`, a hash of the code |
+| feature | `reviews.py` | The stored pages: the list, the page template assembled from `web/`, archive and delete; when a review is finished (`finished`) and which worktrees each page uses (`checkouts`), to release them (`release_checkouts`, [Side chat](behaviour.md#side-chat)); owns `out/archived.json` |
 | feature | `handoff.py` | The triage handed back to Claude: the inject hook, `decisions`, the summary ([Hand-back](behaviour.md#hand-back-to-claude-the-inject-hook)); Send fixes to session (`send_fixes`, a detached worker that relays the triage, `run_send`); owns `inject_state.json` and `out/<page>/send.json` |
 | feature | `chat.py` | Side chat: one thread per finding, each reply a detached worker that resumes the thread's Claude session ([Side chat](behaviour.md#side-chat)); owns `chat.json` and `settings.json` |
 | feature | `draft.py` | Draft comments and posting: the session that drafts the review (fresh or a fork; `build_prompt`, `view`), the post, the tell ([Draft comments](behaviour.md#draft-comments-and-posting)); owns `drafts.json` |
@@ -88,7 +88,7 @@ Three layers: the entry point, the feature modules that do the work, and the sha
 | shared | `paths.py` | Where the code and the data live; `log` appends to `viewer.log`; the one-time move of an old checkout's data, and `migrate_layout`, the one-time move of flat pages into a folder each, both under `.migrate.lock` |
 | shared | `severity.py` | The severities, their id letters and labels, the words reviews use for them |
 | shared | `titles.py` | The page title, one rule for every source and both kinds (`code_title`, `diff_title`, `page_title`): `render` builds pages with it and `store.page_data` reads every page under it ([Page titles](behaviour.md#page-titles)) |
-| shared | `store.py` | Review data on disk: each page's folder `out/<page>/` (`page_dir`, `pages`, `exists`), `page_data` (reads `review.json`, the one way review data is read), the triage and chat files (`decisions.json`, `chat.json`), the checkout of the reviewed commit (`worktrees/`), `default_base` and `git` |
+| shared | `store.py` | Review data on disk: each page's folder `out/<page>/` (`page_dir`, `pages`, `exists`), `page_data` (reads `review.json`, the one way review data is read), the triage and chat files (`decisions.json`, `chat.json`), the checkout of the reviewed commit (`worktrees/`: `review_checkout`, its per-worktree lock `worktree_lock`, `release_checkout` for a finished review and pruning for the others), `default_base` and `git` |
 | shared | `sessions.py` | Claude Code's session files: transcripts, open sessions, deleting a fork, the context a session's last answer held (`context_tokens`) |
 | shared | `claude_cli.py` | Running `claude` as a child: the binary, its environment and flags, a JSON call, a stream-json reader, a run's limits (`limit_args`, `limit_error`) and what it read and cost (`usage_of`, `spent`) |
 | shared | `jobs.py` | Detached workers: spawn, file locks, kill, one Check again at a time; owns `out/specs/jobs/` and the lock sidecars (`out/<page>/locks/chat.lock`, `drafts.lock`, `rereview.lock`, `send.lock`) |
@@ -213,7 +213,7 @@ running   the worker writes progress only while the state still carries its job 
 | `PUT /api/archive/<page>` | `{"archived": true\|false}`: archive the page's card (every render in its group), or bring it back |
 | `DELETE /api/reviews/<page>` | Delete a page with its triage, chats, freshness cache and spec (409 while a job runs on it) |
 | `GET /<page>.html` | A review page |
-| `GET` / `PUT /api/decisions/<page>` | Load / save triage; `mode` (`post` or `fix`) is the reviewer's choice, any other word is 400 |
+| `GET` / `PUT /api/decisions/<page>` | Load / save triage; `mode` (`post` or `fix`) is the reviewer's choice, any other word is 400. After the answer, a save that finishes the review releases its worktree |
 | `GET /api/chat/<page>` | Chat threads (marks dead workers as failed) |
 | `POST /api/chat/<page>/<finding-id>` | Send a chat message (202, answered by a detached worker) |
 | `GET /api/freshness/<page>[?force=1]` | Has the PR moved past the reviewed commit (one check per page at a time; others wait for it) |
@@ -260,7 +260,9 @@ Every path is in the data folder: `FINDING_VIEWER_DATA`, else `CLAUDE_PLUGIN_DAT
 | `inject_state.json` | Page versions each session has seen | 50 sessions |
 | `settings.json` | Chat model, context mode and the single-key shortcuts switch | |
 | `config.json` | Settings; optional, written by you (see README) | yours |
-| `worktrees/<sha12>` | Checkouts of reviewed commits, registered in the reviewed repo: on the PR's head branch for a PR page when that is safe, else detached | newest 3, except those with uncommitted changes |
+| `worktrees/<sha12>` | Checkouts of reviewed commits, registered in the reviewed repo: on the PR's head branch for a PR page when that is safe, else detached | until every page that uses it is finished ([Side chat](behaviour.md#side-chat)); else the newest 3. Never one with uncommitted changes or unheld commits |
+| `worktrees/.locks/<sha12>.lock` | Empty lock held while a worktree is checked or built, and while it is released or pruned | kept: removing one in use would give two holders; delete freely when nothing runs |
+| `worktrees/.locks/<sha12>.kept` | The reason last logged for keeping that worktree, so `viewer.log` says it once | until the worktree goes |
 | `clones/<owner>/<repo>` | Clones of reviewed repos not found on this machine | kept; delete freely |
 | `viewer.log` | Server starts, hook / render / chat / job errors, workers' output | |
 | `.migrate.lock` | Empty lock held while an old checkout's data moves into the data folder, or while flat pages get their folders | |
