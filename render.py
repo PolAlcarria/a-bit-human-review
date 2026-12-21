@@ -181,15 +181,16 @@ def parse_patch_detail(patch: str) -> dict[str, dict]:
     cur: dict | None = None
     old_target: str | None = None
     in_hunk, new_line = False, 0
-    for line in patch.splitlines():
+    # Only '\n' ends a line of a patch: splitlines() would also break a source line at a form feed or U+2028.
+    for line in patch.split('\n'):
         if line.startswith('diff --git '):
             in_hunk, cur, old_target = False, None, None
             continue
         if not in_hunk and line.startswith('--- '):
-            old_target = line[4:].strip()
+            old_target = store.unquote_path(line[4:].strip())
             continue
         if not in_hunk and line.startswith('+++ '):
-            target = line[4:].strip()
+            target = store.unquote_path(line[4:].strip())
             if target == '/dev/null':
                 path = (old_target[2:] if old_target.startswith('a/') else old_target) if old_target else None
                 status = 'deleted'

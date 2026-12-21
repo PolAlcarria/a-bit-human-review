@@ -13,6 +13,13 @@
   both: never a worktree with uncommitted changes or commits no ref holds, logged once per reason; local branches stay.
   A lock per worktree (`worktrees/.locks/`) keeps a release or a prune off a worktree being checked out or built.
 
+### Fixed
+- **Files with accents or other special characters in their name keep their diff.** git writes such a name quoted in a
+  patch (`"b/caf\303\251.py"`), and the page read it literally: the file had no changed-line markers, and a comment on
+  it went to the review body instead of its line. The name is now decoded, for a review and for Check again.
+- **Changed lines are numbered right after a form feed or a Unicode line separator** inside a source line. These counted
+  as line breaks, so the markers below them could be off by one, and a commit subject with one was cut in two.
+
 ## [0.8.0] - 2026-11-24
 
 ### Fixed
