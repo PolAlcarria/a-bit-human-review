@@ -23,7 +23,6 @@ import store
 import titles
 from store import git
 
-CONTEXT_LINES = 12
 MAX_FILE_LINES = 30000
 KEEP_PAGES = 40
 # A diff review embeds every changed file whole, so it keeps to a size the page can hold.
@@ -99,30 +98,21 @@ def cached_clone(slug: str, notes: list[str]) -> Path | None:
     return path
 
 
-def commit_exists(root: Path, sha: str) -> bool:
-    return git(root, 'cat-file', '-e', f'{sha}^{{commit}}') is not None
-
-
 def resolve_pr(root: Path, pr: int, notes: list[str], slug: str | None = None,
                head: dict | None = None) -> tuple[str | None, str | None, str | None]:
     """Return (head sha, base ref, author login) for a PR, fetching the head commit if this clone lacks it. ``head``
     gets the PR's head branch name and whether it comes from another repository (``head_branch``, ``cross_repo``)."""
-    try:
-        r = subprocess.run(['gh', 'pr', 'view', str(pr), '--json', 'headRefOid,headRefName,isCrossRepository,baseRefName,author',
-                            *(['--repo', slug] if slug else [])],
-                           cwd=root, capture_output=True, text=True, timeout=20)
-        info = json.loads(r.stdout) if r.returncode == 0 else None
-    except (OSError, subprocess.TimeoutExpired, ValueError):
-        info = None
+    info = store.gh_json('pr', 'view', str(pr), '--json', 'headRefOid,headRefName,isCrossRepository,baseRefName,author',
+                         *(['--repo', slug] if slug else []), cwd=root)
     if not info:
         notes.append(f'Could not look up PR #{pr} with gh; showing the working tree.')
         return None, None, None
     sha, author = info['headRefOid'], (info.get('author') or {}).get('login')
     if head is not None:
         head.update(head_branch=info.get('headRefName'), cross_repo=bool(info.get('isCrossRepository')))
-    if not commit_exists(root, sha):
+    if not store.has_commit(root, sha):
         git(root, 'fetch', '--quiet', '--no-tags', 'origin', f'pull/{pr}/head', timeout=90)
-    if not commit_exists(root, sha):
+    if not store.has_commit(root, sha):
         notes.append(f'PR #{pr} head {sha[:8]} is not available locally; showing the working tree.')
         return None, None, author
     base = f"origin/{info['baseRefName']}"
@@ -131,10 +121,10 @@ def resolve_pr(root: Path, pr: int, notes: list[str], slug: str | None = None,
 
 def branch_pr(cwd: str) -> int | None:
     """The PR of the branch checked out in cwd, as gh finds it (including branches made by `gh pr checkout`)."""
+    info = store.gh_json('pr', 'view', '--json', 'number', cwd=cwd)
     try:
-        r = subprocess.run(['gh', 'pr', 'view', '--json', 'number'], cwd=cwd, capture_output=True, text=True, timeout=20)
-        return int(json.loads(r.stdout)['number']) if r.returncode == 0 else None
-    except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError):
+        return int(info['number'])
+    except (ValueError, KeyError, TypeError):  # TypeError: also when gh gave nothing
         return None
 
 
@@ -143,12 +133,7 @@ def pr_for_commit(root: Path, sha: str, slug: str) -> int | None:
     have pushed since the review. Skips PRs from the default branch, such as a develop → main release PR."""
     if not slug:
         return None
-    try:
-        r = subprocess.run(['gh', 'api', f'repos/{slug}/commits/{sha}/pulls'], cwd=root, capture_output=True, text=True,
-                           timeout=20)
-        pulls = json.loads(r.stdout) if r.returncode == 0 else []
-    except (OSError, subprocess.TimeoutExpired, ValueError):
-        pulls = []
+    pulls = store.gh_json('api', f'repos/{slug}/commits/{sha}/pulls', cwd=root) or []
     heads = [(p, p.get('head') or {}) for p in pulls]
     candidates = [(p, head) for p, head in heads if head.get('ref') != (head.get('repo') or {}).get('default_branch')]
     for p, head in candidates:
@@ -159,12 +144,8 @@ def pr_for_commit(root: Path, sha: str, slug: str) -> int | None:
 
 
 def pr_patch(root: Path, pr: int, slug: str | None = None) -> dict | None:
-    try:
-        r = subprocess.run(['gh', 'pr', 'diff', str(pr), '--color=never', *(['--repo', slug] if slug else [])], cwd=root,
-                           capture_output=True, encoding='utf-8', errors='replace', timeout=60)
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    return parse_patch(r.stdout) if r.returncode == 0 and r.stdout.strip() else None
+    out = store.gh('pr', 'diff', str(pr), '--color=never', *(['--repo', slug] if slug else []), cwd=root, timeout=60)
+    return parse_patch(out) if out and out.strip() else None
 
 
 def parse_patch_detail(patch: str) -> dict[str, dict]:
@@ -319,7 +300,7 @@ def build_page(spec: dict) -> tuple[Path, dict] | None:
         pr_head, base, pr_author = resolve_pr(root, spec['pr'], [] if spec.get('reviewed_sha') else notes, slug,
                                                pr_branch)
     if spec.get('reviewed_sha'):
-        if commit_exists(root, spec['reviewed_sha']):
+        if store.has_commit(root, spec['reviewed_sha']):
             ref = (git(root, 'rev-parse', f"{spec['reviewed_sha']}^{{commit}}") or spec['reviewed_sha']).strip()
         else:
             notes.append(f"Reviewed commit {spec['reviewed_sha'][:8]} is not in this clone; showing the working tree.")

@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import json
 import re
-import subprocess
 import time
 from pathlib import Path
 
@@ -31,19 +30,6 @@ def load_cached(page: str) -> dict | None:
     except (OSError, ValueError):
         return None
     return data if isinstance(data, dict) else None
-
-
-def _git(root: str, *args: str, timeout: int = 30) -> str | None:
-    try:
-        r = subprocess.run(['git', '-C', root, *args], capture_output=True, encoding='utf-8', errors='replace',
-                           timeout=timeout)
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    return r.stdout if r.returncode == 0 else None
-
-
-def has_commit(root: str, sha: str) -> bool:
-    return _git(root, 'cat-file', '-e', f'{sha}^{{commit}}') is not None
 
 
 def check(page: str, force: bool = False) -> dict:
@@ -67,7 +53,7 @@ def _check(page: str) -> dict:
     else:
         result = _check_branch(root, ref, data.get('github'))
     result.update({'ref': ref, 'checked_at': time.time()})
-    if result['status'] in ('behind', 'rewritten') and has_commit(root, result['head']):
+    if result['status'] in ('behind', 'rewritten') and store.has_commit(root, result['head'], timeout=30):
         result['affected'] = _affected(root, ref, result['head'], data.get('findings') or [])
     # A re-review (rereview.py) may have moved the page to the new head meanwhile: then this answer is about the old
     # one. Checked and written under the page's lock, which a re-review holds while it moves the page.
@@ -87,13 +73,10 @@ LOGIN: list[str] = []
 def viewer_login() -> str | None:
     """The GitHub login gh is signed in as, looked up once per process (failures are retried next time)."""
     if not LOGIN:
-        try:
-            r = subprocess.run(['gh', 'api', 'user', '--jq', '.login'], capture_output=True, text=True, timeout=20)
-        except (OSError, subprocess.TimeoutExpired):
+        login = (store.gh('api', 'user', '--jq', '.login') or '').strip()
+        if not login:
             return None
-        if r.returncode != 0 or not r.stdout.strip():
-            return None
-        LOGIN.append(r.stdout.strip())
+        LOGIN.append(login)
     return LOGIN[0]
 
 
@@ -114,13 +97,9 @@ def _my_review(reviews: list[dict], oids: list[str], head: str) -> dict | None:
 
 
 def _check_pr(root: str, pr: int, ref: str, github: str | None) -> dict:
-    try:
-        repo = ['--repo', github.removeprefix('https://github.com/')] if github else []
-        r = subprocess.run(['gh', 'pr', 'view', str(pr), '--json', 'headRefOid,state,url,commits,reviews', *repo],
-                           cwd=root, capture_output=True, text=True, timeout=30)
-        info = json.loads(r.stdout) if r.returncode == 0 else None
-    except (OSError, subprocess.TimeoutExpired, ValueError):
-        info = None
+    repo = ['--repo', github.removeprefix('https://github.com/')] if github else []
+    info = store.gh_json('pr', 'view', str(pr), '--json', 'headRefOid,state,url,commits,reviews', *repo, cwd=root,
+                         timeout=30)
     if not info:
         return {'status': 'unknown', 'reason': f'Could not reach GitHub for PR #{pr}.'}
     head, commits = info['headRefOid'], info.get('commits') or []
@@ -134,8 +113,8 @@ def _check_pr(root: str, pr: int, ref: str, github: str | None) -> dict:
         status, new = 'behind', rows[oids.index(ref) + 1:]
     else:
         status, new = 'rewritten', []
-    if head != ref and not has_commit(root, head):
-        _git(root, 'fetch', '--quiet', '--no-tags', 'origin', f'pull/{pr}/head', timeout=90)
+    if head != ref and not store.has_commit(root, head, timeout=30):
+        store.git(root, 'fetch', '--quiet', '--no-tags', 'origin', f'pull/{pr}/head', timeout=90)
     mine = _my_review(info.get('reviews') or [], oids, head)
     state = info.get('state')
     return {'status': status, 'state': state, 'head': head, 'new_commits': new, 'pr': pr, 'mine': mine,
@@ -145,13 +124,13 @@ def _check_pr(root: str, pr: int, ref: str, github: str | None) -> dict:
 
 
 def _check_branch(root: str, ref: str, github: str | None) -> dict:
-    head = (_git(root, 'rev-parse', 'HEAD') or '').strip()
+    head = (store.git(root, 'rev-parse', 'HEAD', timeout=30) or '').strip()
     if not head or head == ref:
         return {'status': 'current', 'head': head or ref, 'new_commits': []}
-    if _git(root, 'merge-base', '--is-ancestor', ref, head) is None:
+    if store.git(root, 'merge-base', '--is-ancestor', ref, head, timeout=30) is None:
         return {'status': 'unknown', 'head': head,
                 'reason': 'The checked-out branch does not contain the reviewed commit, so there is nothing to compare.'}
-    log = _git(root, 'log', '--reverse', '--format=%H%x1f%s%x1f%an%x1f%cI', f'{ref}..{head}') or ''
+    log = store.git(root, 'log', '--reverse', '--format=%H%x1f%s%x1f%an%x1f%cI', f'{ref}..{head}', timeout=30) or ''
     new = []
     # Not splitlines(): a commit subject may hold a form feed or U+2028.
     for line in filter(None, log.split('\n')):
@@ -208,8 +187,8 @@ def old_side_hunks(patch: str) -> dict[str, dict]:
 def u0_diff(root: str, ref: str, head: str, *paths: str) -> str | None:
     """``git diff -U0`` from ref to head (renames found, paths as written: non-ASCII names unquoted), for
     ``old_side_hunks``; None when git fails."""
-    return _git(root, '-c', 'core.quotePath=false', 'diff', '-U0', '-M', '--no-color', '--no-ext-diff', ref, head,
-                *(['--', *paths] if paths else []))
+    return store.git(root, '-c', 'core.quotePath=false', 'diff', '-U0', '-M', '--no-color', '--no-ext-diff', ref, head,
+                     *(['--', *paths] if paths else []), timeout=30)
 
 
 def map_line(changed: dict[str, dict], path: str, line: int) -> tuple[str, int] | None:

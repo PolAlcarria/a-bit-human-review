@@ -12,7 +12,7 @@ import re
 import shutil
 import subprocess
 from pathlib import Path
-from typing import Callable, Iterator
+from typing import Any, Callable, Iterator
 
 import config
 import paths
@@ -151,6 +151,31 @@ def git(root: Path | str, *args: str, timeout: int = 20) -> str | None:
     return r.stdout if r.returncode == 0 else None
 
 
+def has_commit(root: Path | str, sha: str, timeout: int = 20) -> bool:
+    """Whether the repository holds the commit ``sha``; False too when git failed or timed out."""
+    return git(root, 'cat-file', '-e', f'{sha}^{{commit}}', timeout=timeout) is not None
+
+
+def gh(*args: str, cwd: Path | str | None = None, timeout: int = 20) -> str | None:
+    """stdout of ``gh args``, None when gh is missing, failed or timed out. Read as UTF-8, which gh prints whatever
+    the locale; bytes that are not are replaced."""
+    try:
+        r = subprocess.run(['gh', *args], cwd=cwd, capture_output=True, encoding='utf-8', errors='replace',
+                           timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return r.stdout if r.returncode == 0 else None
+
+
+def gh_json(*args: str, cwd: Path | str | None = None, timeout: int = 20) -> Any:
+    """What ``gh args`` prints, parsed; None when gh failed (``gh``) or it did not print JSON."""
+    try:
+        out = gh(*args, cwd=cwd, timeout=timeout)
+        return None if out is None else json.loads(out)
+    except ValueError:
+        return None
+
+
 def unquote_path(name: str) -> str:
     """A file name as a patch header writes it, decoded. git C-quotes a name with a double quote, a backslash or a
     control character in it, and also a non-ASCII one unless core.quotePath is off (``gh pr diff`` cannot turn it off):
@@ -243,12 +268,7 @@ def _pr_branch(root: str, data: dict) -> tuple[str | None, str]:
     if 'head_branch' not in data:
         github = data.get('github') or ''
         repo = ['--repo', github[len('https://github.com/'):]] if github.startswith('https://github.com/') else []
-        try:
-            r = subprocess.run(['gh', 'pr', 'view', str(data['pr']), '--json', 'headRefName,isCrossRepository', *repo],
-                               cwd=root, capture_output=True, text=True, timeout=20)
-            info = json.loads(r.stdout) if r.returncode == 0 else None
-        except (OSError, subprocess.TimeoutExpired, ValueError):
-            info = None
+        info = gh_json('pr', 'view', str(data['pr']), '--json', 'headRefName,isCrossRepository', *repo, cwd=root)
         if not isinstance(info, dict):
             return None, f"could not look up the head branch of PR #{data['pr']} with gh"
         branch, cross = info.get('headRefName'), info.get('isCrossRepository')
