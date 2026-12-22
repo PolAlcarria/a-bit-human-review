@@ -720,12 +720,8 @@ def _stage(page: str, job: str, st: dict, old: dict, new: dict, changed: dict,
 
     ref, head = st['from'], st['to']
     dec_path = store.decisions_path(page)
-    try:
-        dec = json.loads(dec_path.read_text(encoding='utf-8'))
-    except (OSError, ValueError):
-        dec = {}
-    steps = [staged(dec_path, json.dumps(carry_triage(dec if isinstance(dec, dict) else {}, old, new, changed, head),
-                                         ensure_ascii=False, indent=1))]
+    carried = carry_triage(store.load_decisions(dec_path) or {}, old, new, changed, head)
+    steps = [staged(dec_path, json.dumps(carried, ensure_ascii=False, indent=1))]
     if (chats := _noted_chats(page, new, ref, head)) is not None:
         steps.append(staged(store.chat_path(page), json.dumps(chats, ensure_ascii=False, indent=1)))
     fresh = _settled_freshness(page, head)

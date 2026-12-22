@@ -421,6 +421,8 @@ def activity(st: dict | None) -> list[dict]:
 
 
 def discard(page: str) -> tuple[int, dict]:
+    if not store.exists(page):
+        return 404, {'error': 'unknown page'}  # the lock below would create the page's folder
     state(page)  # a worker that is gone counts as ended
     with jobs.locked(state_path(page)):
         st = _load(page)

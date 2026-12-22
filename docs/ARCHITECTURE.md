@@ -206,6 +206,8 @@ running   the worker writes progress only while the state still carries its job 
 
 ## Routes
 
+`triage.ROUTES` is the table of method, path and handler. A path with more segments than its route is a 404.
+
 | Route | Purpose |
 |---|---|
 | `GET /` | The list of all reviews (`web/index.html`) |
@@ -222,7 +224,7 @@ running   the worker writes progress only while the state still carries its job 
 | `GET /api/handoff/<page>` | The review session (name when open), whether the page can draft, the page's mode in force (`mode`: `post` or `fix`, `store.review_mode`), the drafts so far, and the last Send fixes (`send`) |
 | `POST /api/draft/<page>` | `{"context": "fork"\|"fresh"}` (optional; else `draft.context`): Draft comments in a fork of the review session or a new session (202; see `draft.py`); 409 in fix mode, and for a fork when the review's transcript is gone; 400 for another context |
 | `POST /api/draft/<page>/post` | Post the edited drafts as one GitHub review (202), then tell the review session; 409 in fix mode |
-| `DELETE /api/draft/<page>` | Discard the drafts and delete the fork (409 while drafting, posting or telling) |
+| `DELETE /api/draft/<page>` | Discard the drafts and delete the fork (409 while drafting, posting or telling; 404 for an unknown page) |
 | `POST /api/rereview/<page>` | `{"discard_drafts": true\|false, "lines_only": true\|false, "context": "fork"\|"fresh"}`: review the PR's new commits in a fork of the review session or a fresh one (`context`, else `rereview.context`), or with `lines_only` move the findings to the new head without Claude (202; see [Review the new commits](behaviour.md#review-the-new-commits)). 409 while another job runs on the page, when unposted drafts are not confirmed for discarding (`drafts: true` in the answer), and for `lines_only` when a finding's file changed |
 | `POST /api/send-fixes/<page>` | Send fixes to session: relay the triage to the open review session now (202, see `handoff.send_fixes`); 409 in post mode, when the review session is not open or a send is still running, 400 with no Fix finding, 500 when the worker does not start (the answer is the failed state), 404 for an unknown page |
 | `GET` / `PUT /api/settings` | Chat model and context mode |

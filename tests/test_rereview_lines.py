@@ -81,6 +81,17 @@ class LinesOnlyTest(unittest.TestCase):
         self.assertEqual((dec['findings']['C1']['status'], dec['findings']['C1']['note']), ('fix', 'keep me'))
         self.assertIn('without a re-review', rereview.heads_up(data))
 
+    def test_run_takes_a_stored_anchor_that_is_not_an_object(self):
+        path = store.decisions_path(self.name)
+        path.write_text(json.dumps({'findings': {'C1': {'status': 'fix', 'anchor': 'src/app/billing.py:42'}}}),
+                        encoding='utf-8')
+        _code, _body, spawn = self.start()
+        with mock.patch.object(jobs, 'lost', return_value=False):
+            rereview.run(spawn.call_args[0][0], render.build_page, render.write_page)
+        st = rereview.state(self.name)
+        self.assertEqual(st['status'], 'done', st.get('error'))
+        self.assertEqual(json.loads(path.read_text(encoding='utf-8'))['findings']['C1']['anchor']['line'], 42)
+
 
 if __name__ == '__main__':
     unittest.main()

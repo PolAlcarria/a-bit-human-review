@@ -208,11 +208,20 @@ def decisions_path(page: str) -> Path:
 
 
 def load_decisions(path: Path) -> dict | None:
+    """The triage in ``path``, or None. A finding's anchor that is not an object with a path and a line is left out."""
     try:
         data = json.loads(path.read_text(encoding='utf-8'))
     except (OSError, ValueError):
         return None
-    return data if isinstance(data, dict) else None
+    if not isinstance(data, dict):
+        return None
+    findings = data.get('findings')
+    for v in findings.values() if isinstance(findings, dict) else ():
+        if isinstance(v, dict) and 'anchor' in v:
+            a = v['anchor']
+            if not (isinstance(a, dict) and a.get('path') and a.get('line') is not None):
+                del v['anchor']
+    return data
 
 
 def page_version(dec: dict, chat_state: dict) -> str:
