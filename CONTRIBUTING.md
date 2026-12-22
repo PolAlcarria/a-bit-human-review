@@ -37,6 +37,10 @@ for those. A hand-run `hook` acts only on a prompt with `/findings` in it, unles
 Run one file with `python3 -m unittest discover -s tests -p 'test_jobs.py' -v`. On a Mac, also run the suite under
 `/usr/bin/python3` (3.9).
 
+`tests/test_web.py` runs the JavaScript tests in `tests/js` against the built pages, with a small DOM stub
+(`tests/js/harness.js`) and Node's own `node:test` and `vm`: no packages. They need `node` (18.20 or newer) on `PATH` and
+are skipped without it; the tool itself still needs only Python. The stub has no layout, scrolling or real focus.
+
 ## SERVER_VERSION
 
 `triage.SERVER_VERSION` is computed at import: a SHA-1 (first 12 hex digits) over every `*.py` beside `triage.py` and
