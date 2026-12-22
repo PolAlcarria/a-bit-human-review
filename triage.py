@@ -22,6 +22,7 @@ import urllib.request
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Callable
 from urllib.parse import urlparse
 
 import chat
@@ -93,7 +94,8 @@ SERVER_VERSION = SERVER_VERSION_OVERRIDE or source_version()
 IDLE_SECONDS = 8 * 3600
 MAX_BODY = 2_000_000
 # No leading dot: a page is a folder in out/, so '..' or a .staging folder must never name one.
-NAME_RE = re.compile(r'^(?!\.)[\w.-]{1,200}$')
+NAME = r'((?!\.)[\w.-]{1,200})'
+NAME_RE = re.compile(f'^{NAME}$')
 
 _NO_PROXY = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
@@ -107,6 +109,14 @@ def page_url(page_file: Path) -> str:
 
 
 # ---------------------------------------------------------------- server
+
+class Refused(Exception):
+    """A request answered with an error before its work: the status and the text."""
+
+    def __init__(self, code: int, error: str) -> None:
+        super().__init__(code, error)
+        self.code, self.error = code, error
+
 
 class Handler(BaseHTTPRequestHandler):
     server_version = 'finding-viewer'
@@ -137,219 +147,211 @@ class Handler(BaseHTTPRequestHandler):
         origin = self.headers.get('Origin')
         return self._host_ok() and self.headers.get('X-Finding-Viewer') == '1' and (origin is None or origin in ALLOWED_ORIGINS)
 
-    def do_GET(self) -> None:
-        Handler.last_seen = time.time()
-        if not self._host_ok():
-            return self._json(403, {'error': 'forbidden host'})
-        path = urlparse(self.path).path
-        if path == '/api/ping':
-            return self._json(200, {'app': 'finding-viewer', 'version': SERVER_VERSION, 'pid': os.getpid()})
-        if path.startswith('/api/decisions/'):
-            name = path.rsplit('/', 1)[-1]
-            if not NAME_RE.match(name):
-                return self._json(400, {'error': 'bad page name'})
-            p = decisions_path(name)
-            return self._send(200, p.read_bytes()) if p.is_file() else self._json(200, {})
-        if path == '/api/settings':
-            return self._json(200, chat.settings_payload())
-        if path.startswith('/api/freshness/'):
-            name = path.rsplit('/', 1)[-1]
-            if not NAME_RE.match(name):
-                return self._json(400, {'error': 'bad page name'})
-            return self._json(200, freshness.check(name, force='force=1' in (urlparse(self.path).query or '')))
-        if path.startswith('/api/chat/'):
-            name = path.rsplit('/', 1)[-1]
-            if not NAME_RE.match(name):
-                return self._json(400, {'error': 'bad page name'})
-            return self._json(200, chat.snapshot(name))
-        if path.startswith('/api/handoff/'):
-            name = path.rsplit('/', 1)[-1]
-            if not NAME_RE.match(name):
-                return self._json(400, {'error': 'bad page name'})
-            return self._json(200, handoff(name))
-        if path.startswith('/api/activity/'):
-            name = path.rsplit('/', 1)[-1]
-            if not NAME_RE.match(name):
-                return self._json(400, {'error': 'bad page name'})
-            return self._json(200, activity(name))
-        if path == '/api/reviews':
-            return self._json(200, {'reviews': reviews.list_reviews()})
-        if path in ('/', '/index.html'):
-            nonce = secrets.token_urlsafe(16)
-            body = reviews.index_page(nonce).encode()
-            return self._send(200, body, 'text/html', csp=CSP_INDEX.format(nonce=nonce))
-        name = path.lstrip('/')
-        if NAME_RE.match(name) and name.endswith('.html'):
-            page = name[:-len('.html')]
-            if page == 'latest':  # out/latest.html links to the newest page's page.html
-                try:
-                    real = reviews.LATEST.resolve(strict=True)
-                except OSError:
-                    real = None
-                page = real.parent.name if real and real.name == 'page.html' and real.parent.parent == paths.OUT.resolve() else ''
-            folder = store.page_dir(page) if page else None
-            if (folder and not folder.is_symlink() and folder.resolve().parent == paths.OUT.resolve()
-                    and not store.html_path(page).is_symlink() and store.exists(page)):
-                nonce = secrets.token_urlsafe(16)
-                body = reviews.page_html(page, nonce)
-                # no review.json (a page rendered by an old version without a data block): served as is, without a CSP
-                if body is None:
-                    return self._send(200, store.html_path(page).read_bytes(), 'text/html')
-                return self._send(200, body, 'text/html', csp=CSP_VIEWER.format(nonce=nonce))
-        self._json(404, {'error': 'not found'})
+    def _body(self, not_json: str, not_object: str | None = None, *, bad_size: tuple[int, str] | None = None,
+              optional: bool = False) -> dict:
+        """The request's body, a JSON object. A body over MAX_BODY, or an empty one unless ``optional`` (then {}), is
+        refused with ``bad_size`` (413 when None); one that is not JSON with 400 ``not_json``; one that is not an object
+        with 400 ``not_object``, or read as {} when that is None."""
+        length = int(self.headers.get('Content-Length') or 0)
+        if optional and length == 0:
+            return {}
+        if not 0 < length <= MAX_BODY:
+            raise Refused(*(bad_size or (413, 'body too large')))
+        try:
+            body = json.loads(self.rfile.read(length))
+        except ValueError:
+            raise Refused(400, not_json) from None
+        if isinstance(body, dict):
+            return body
+        if not_object:
+            raise Refused(400, not_object)
+        return {}
 
-    def do_PUT(self) -> None:
+    def _guarded(self, work: Callable[[], tuple[int, dict]], *pages: str) -> int:
+        """Answer with ``work()``, a (status, body), run while the re-review locks of ``pages`` are held; 423 instead
+        while a re-review runs on one of them. The answer goes out once the locks are let go. Returns its status."""
+        with contextlib.ExitStack() as held:
+            running = next(filter(None, (held.enter_context(rereview.guard(p)) for p in pages)), None)
+            code, body = (423, rereview.locked_error(running)) if running else work()
+        self._json(code, body)
+        return code
+
+    def _named(self, name: str) -> str:
+        """``name`` from the path of a GET route, refused with 400 when it cannot name a page."""
+        if not NAME_RE.match(name):
+            raise Refused(400, 'bad page name')
+        return name
+
+    def _stored(self, page: str, error: str = 'not found') -> str:
+        """``page``, refused with 404 ``error`` when nothing is stored under that name."""
+        if not store.exists(page):
+            raise Refused(404, error)
+        return page
+
+    def _handle(self) -> None:
+        """Check who asks, then answer with the handler ROUTES names for the method and path."""
         Handler.last_seen = time.time()
-        if not self._write_ok():
+        if self.command == 'GET':
+            if not self._host_ok():
+                return self._json(403, {'error': 'forbidden host'})
+        elif not self._write_ok():
             return self._json(403, {'error': 'forbidden'})
         path = urlparse(self.path).path
-        if path == '/api/settings':
-            length = int(self.headers.get('Content-Length') or 0)
-            try:
-                body = json.loads(self.rfile.read(length)) if 0 < length <= MAX_BODY else None
-            except ValueError:
-                body = None
-            if not isinstance(body, dict):
-                return self._json(400, {'error': 'expected {"model": ..., "context": ...}'})
-            return self._json(*chat.save_settings(body))
-        name = path.rsplit('/', 1)[-1]
-        if path.startswith('/api/archive/') and NAME_RE.match(name):
-            length = int(self.headers.get('Content-Length') or 0)
-            try:
-                body = json.loads(self.rfile.read(length)) if 0 < length <= MAX_BODY else None
-            except ValueError:
-                body = None
-            if not isinstance(body, dict) or not isinstance(body.get('archived'), bool):
-                return self._json(400, {'error': 'expected {"archived": true|false}'})
-            # Archiving covers every render of the PR: none of them may be under a re-review. Their locks are taken in
-            # name order (nothing else holds two), and held while the archive is written.
-            with contextlib.ExitStack() as held:
-                pages = sorted({name, *reviews.group_pages(name)})
-                running = next(filter(None, (held.enter_context(rereview.guard(p)) for p in pages)), None)
-                archived = None if running else reviews.set_archived(name, body['archived'])
-            if running:
-                return self._json(423, rereview.locked_error(running))
-            if not archived:
-                return self._json(404, {'error': 'unknown page'})
-            return self._json(200, {'ok': True})
-        if not path.startswith('/api/decisions/') or not NAME_RE.match(name) or not store.exists(name):
-            return self._json(404, {'error': 'unknown page'})
-        length = int(self.headers.get('Content-Length') or 0)
-        if not 0 < length <= MAX_BODY:
-            return self._json(413, {'error': 'body too large'})
+        if self.command in ('POST', 'DELETE'):
+            path = f"/{path.strip('/')}"
         try:
-            data = json.loads(self.rfile.read(length))
-        except ValueError:
-            return self._json(400, {'error': 'invalid json'})
-        if not isinstance(data, dict) or not isinstance(data.get('findings'), dict):
-            return self._json(400, {'error': 'expected {"findings": {...}}'})
+            for method, pattern, handler in ROUTES:
+                if method == self.command and (match := re.fullmatch(pattern, path)):
+                    return handler(self, *match.groups())
+            raise Refused(404, 'unknown page' if self.command == 'PUT' else 'not found')
+        except Refused as no:
+            self._json(no.code, {'error': no.error})
+
+    do_GET = do_PUT = do_POST = do_DELETE = _handle
+
+    def _get_decisions(self, name: str) -> None:
+        path = decisions_path(self._named(name))
+        self._send(200, path.read_bytes() if path.is_file() else b'{}')
+
+    def _get_freshness(self, name: str) -> None:
+        force = 'force=1' in urlparse(self.path).query
+        self._json(200, freshness.check(self._named(name), force=force))
+
+    def _get_index(self) -> None:
+        nonce = secrets.token_urlsafe(16)
+        self._send(200, reviews.index_page(nonce).encode(), 'text/html', csp=CSP_INDEX.format(nonce=nonce))
+
+    def _get_page(self, filename: str) -> None:
+        page = filename[:-len('.html')]
+        if page == 'latest':  # out/latest.html links to the newest page's page.html
+            try:
+                real = reviews.LATEST.resolve(strict=True)
+            except OSError:
+                real = None
+            page = real.parent.name if real and real.name == 'page.html' and real.parent.parent == paths.OUT.resolve() else ''
+        folder = store.page_dir(page) if page else None
+        if not (folder and not folder.is_symlink() and folder.resolve().parent == paths.OUT.resolve()
+                and not store.html_path(page).is_symlink() and store.exists(page)):
+            raise Refused(404, 'not found')
+        nonce = secrets.token_urlsafe(16)
+        body = reviews.page_html(page, nonce)
+        # no review.json (a page rendered by an old version without a data block): served as is, without a CSP
+        if body is None:
+            return self._send(200, store.html_path(page).read_bytes(), 'text/html')
+        self._send(200, body, 'text/html', csp=CSP_VIEWER.format(nonce=nonce))
+
+    def _put_settings(self) -> None:
+        expected = 'expected {"model": ..., "context": ...}'
+        self._json(*chat.save_settings(self._body(expected, expected, bad_size=(400, expected))))
+
+    def _put_archive(self, page: str) -> None:
+        expected = 'expected {"archived": true|false}'
+        archived = self._body(expected, expected, bad_size=(400, expected)).get('archived')
+        if not isinstance(archived, bool):
+            raise Refused(400, expected)
+
+        def archive() -> tuple[int, dict]:
+            if reviews.set_archived(page, archived):
+                return 200, {'ok': True}
+            return 404, {'error': 'unknown page'}
+
+        # Archiving covers every render of the PR: none of them may be under a re-review. Their locks are taken in name
+        # order (nothing else holds two), and held while the archive is written.
+        self._guarded(archive, *sorted({page, *reviews.group_pages(page)}))
+
+    def _put_decisions(self, page: str) -> None:
+        self._stored(page, 'unknown page')
+        expected = 'expected {"findings": {...}}'
+        data = self._body('invalid json', expected)
+        if not isinstance(data.get('findings'), dict):
+            raise Refused(400, expected)
         if data.get('mode') not in (None, *store.MODES):
             # The reviewer's choice of mode (store.review_mode); left out, the page keeps the mode it was built with.
-            return self._json(400, {'error': 'mode must be post or fix'})
-        with rereview.guard(name) as running:
-            if running:
-                return self._json(423, rereview.locked_error(running))
-            if stale := rereview.stale(name, data):
-                return self._json(409, {'error': stale})
+            raise Refused(400, 'mode must be post or fix')
+
+        def save() -> tuple[int, dict]:
+            if stale := rereview.stale(page, data):
+                return 409, {'error': stale}
             data['saved_at'] = dt.datetime.now().isoformat(timespec='seconds')
-            target = decisions_path(name)
+            target = decisions_path(page)
             tmp = target.with_suffix('.tmp')
             tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding='utf-8')
             tmp.replace(target)
-        self._json(200, {'ok': True, 'saved_at': data['saved_at']})
-        # Every open finding marked Don't post finishes a review: its checkout goes, after the answer.
-        release_checkouts(name)
+            return 200, {'ok': True, 'saved_at': data['saved_at']}
 
-    def do_POST(self) -> None:
-        Handler.last_seen = time.time()
-        if not self._write_ok():
-            return self._json(403, {'error': 'forbidden'})
-        parts = urlparse(self.path).path.strip('/').split('/')
-        if parts == ['api', 'shutdown']:
-            self._json(200, {'ok': True})
-            threading.Thread(target=self.server.shutdown, daemon=True).start()
-            return
-        if len(parts) == 4 and parts[:2] == ['api', 'chat'] and NAME_RE.match(parts[2]) and NAME_RE.match(parts[3]):
-            length = int(self.headers.get('Content-Length') or 0)
-            if not 0 < length <= MAX_BODY:
-                return self._json(413, {'error': 'body too large'})
-            try:
-                message = json.loads(self.rfile.read(length)).get('message', '')
-            except (ValueError, AttributeError):
-                return self._json(400, {'error': 'expected {"message": "..."}'})
-            with rereview.guard(parts[2]) as running:
-                if running:
-                    return self._json(423, rereview.locked_error(running))
-                code, body = chat.start(parts[2], parts[3], message, note=freshness.heads_up(parts[2]))
-            return self._json(code, body)
-        if parts[:2] == ['api', 'stop'] and len(parts) >= 4 and all(NAME_RE.match(p) for p in parts[2:]):
-            if parts[3:] == ['draft']:
-                return self._json(*draft.stop(parts[2]))
-            if parts[3:] == ['rereview']:
-                return self._json(*rereview.stop(parts[2]))
-            if len(parts) == 5 and parts[3] == 'chat':
-                return self._json(*chat.stop(parts[2], parts[4]))
-        if len(parts) == 3 and parts[:2] == ['api', 'rereview'] and NAME_RE.match(parts[2]) and store.exists(parts[2]):
-            length = int(self.headers.get('Content-Length') or 0)
-            if length > MAX_BODY:
-                return self._json(413, {'error': 'body too large'})
-            try:
-                payload = json.loads(self.rfile.read(length)) if length else {}
-            except ValueError:
-                return self._json(400, {'error': 'expected {"discard_drafts": true|false}'})
-            return self._json(*start_rereview(parts[2], payload if isinstance(payload, dict) else {}))
-        if len(parts) in (3, 4) and parts[:2] == ['api', 'draft'] and NAME_RE.match(parts[2]) and store.exists(parts[2]):
-            if len(parts) == 3:
-                length = int(self.headers.get('Content-Length') or 0)
-                if length > MAX_BODY:
-                    return self._json(413, {'error': 'body too large'})
-                try:
-                    payload = json.loads(self.rfile.read(length)) if length else {}
-                except ValueError:
-                    return self._json(400, {'error': 'expected {"context": "fork"|"fresh"}'})
-                with rereview.guard(parts[2]) as running:
-                    answer = (423, rereview.locked_error(running)) if running else \
-                        draft_review(parts[2], payload if isinstance(payload, dict) else {})
-                return self._json(*answer)
-            if parts[3] == 'post':
-                length = int(self.headers.get('Content-Length') or 0)
-                if not 0 < length <= MAX_BODY:
-                    return self._json(413, {'error': 'body too large'})
-                try:
-                    payload = json.loads(self.rfile.read(length))
-                except ValueError:
-                    return self._json(400, {'error': 'expected the review as JSON'})
-                with rereview.guard(parts[2]) as running:
-                    answer = (423, rereview.locked_error(running)) if running else \
-                        post_drafts(parts[2], payload if isinstance(payload, dict) else {})
-                return self._json(*answer)
-        if len(parts) == 3 and parts[:2] == ['api', 'send-fixes'] and NAME_RE.match(parts[2]) and store.exists(parts[2]):
-            with rereview.guard(parts[2]) as running:
-                answer = (423, rereview.locked_error(running)) if running else start_send_fixes(parts[2])
-            return self._json(*answer)
-        self._json(404, {'error': 'not found'})
+        if self._guarded(save, page) == 200:
+            # Every open finding marked Don't post finishes a review: its checkout goes, after the answer.
+            release_checkouts(page)
 
-    def do_DELETE(self) -> None:
-        Handler.last_seen = time.time()
-        if not self._write_ok():
-            return self._json(403, {'error': 'forbidden'})
-        parts = urlparse(self.path).path.strip('/').split('/')
-        if len(parts) == 3 and parts[:2] == ['api', 'draft'] and NAME_RE.match(parts[2]):
-            with rereview.guard(parts[2]) as running:
-                answer = (423, rereview.locked_error(running)) if running else draft.discard(parts[2])
-            return self._json(*answer)
-        if len(parts) != 3 or parts[:2] != ['api', 'reviews'] or not NAME_RE.match(parts[2]):
-            return self._json(404, {'error': 'not found'})
-        with rereview.guard(parts[2]) as running:
-            if running:
-                answer = 423, rereview.locked_error(running)
+    def _shutdown(self) -> None:
+        self._json(200, {'ok': True})
+        threading.Thread(target=self.server.shutdown, daemon=True).start()
+
+    def _post_chat(self, page: str, fid: str) -> None:
+        expected = 'expected {"message": "..."}'
+        message = self._body(expected, expected).get('message', '')
+        self._guarded(lambda: chat.start(page, fid, message, note=freshness.heads_up(page)), page)
+
+    def _post_rereview(self, page: str) -> None:
+        self._stored(page)
+        payload = self._body('expected {"discard_drafts": true|false}', optional=True)
+        self._json(*start_rereview(page, payload))
+
+    def _post_draft(self, page: str) -> None:
+        self._stored(page)
+        payload = self._body('expected {"context": "fork"|"fresh"}', optional=True)
+        self._guarded(lambda: draft_review(page, payload), page)
+
+    def _post_drafts(self, page: str) -> None:
+        self._stored(page)
+        payload = self._body('expected the review as JSON')
+        self._guarded(lambda: post_drafts(page, payload), page)
+
+    def _delete_review(self, page: str) -> None:
+        def delete() -> tuple[int, dict]:
             # A running worker writes into the page's files and would leave them behind.
-            elif activity(parts[2])['running']:
-                answer = 409, {'error': 'Something still runs on this review (a draft, a post or a side chat). '
-                                        'Delete it once that ends.'}
-            else:
-                answer = (200, {'ok': True}) if reviews.delete_review(parts[2]) else (404, {'error': 'unknown page'})
-        self._json(*answer)
+            if activity(page)['running']:
+                return 409, {'error': 'Something still runs on this review (a draft, a post or a side chat). '
+                                      'Delete it once that ends.'}
+            if reviews.delete_review(page):
+                return 200, {'ok': True}
+            return 404, {'error': 'unknown page'}
+
+        self._guarded(delete, page)
+
+
+# What each URL does: (method, pattern the whole path matches, handler); the pattern's groups are the handler's
+# arguments. A GET route takes any one segment as its name and answers 400 for a bad one (``_named``); elsewhere a bad
+# name does not match, so it is a 404 like any unknown path.
+ROUTES = [
+    ('GET', r'/api/ping',
+     lambda h: h._json(200, {'app': 'finding-viewer', 'version': SERVER_VERSION, 'pid': os.getpid()})),
+    ('GET', r'/api/decisions/([^/]*)', Handler._get_decisions),
+    ('GET', r'/api/settings', lambda h: h._json(200, chat.settings_payload())),
+    ('GET', r'/api/freshness/([^/]*)', Handler._get_freshness),
+    ('GET', r'/api/chat/([^/]*)', lambda h, name: h._json(200, chat.snapshot(h._named(name)))),
+    ('GET', r'/api/handoff/([^/]*)', lambda h, name: h._json(200, handoff(h._named(name)))),
+    ('GET', r'/api/activity/([^/]*)', lambda h, name: h._json(200, activity(h._named(name)))),
+    ('GET', r'/api/reviews', lambda h: h._json(200, {'reviews': reviews.list_reviews()})),
+    ('GET', r'/|/index\.html', Handler._get_index),
+    ('GET', r'/*((?!\.)[\w.-]{1,195}\.html)', Handler._get_page),
+    ('PUT', r'/api/settings', Handler._put_settings),
+    ('PUT', rf'/api/archive/{NAME}', Handler._put_archive),
+    ('PUT', rf'/api/decisions/{NAME}', Handler._put_decisions),
+    ('POST', r'/api/shutdown', Handler._shutdown),
+    ('POST', rf'/api/chat/{NAME}/{NAME}', Handler._post_chat),
+    ('POST', rf'/api/stop/{NAME}/draft', lambda h, page: h._json(*draft.stop(page))),
+    ('POST', rf'/api/stop/{NAME}/rereview', lambda h, page: h._json(*rereview.stop(page))),
+    ('POST', rf'/api/stop/{NAME}/chat/{NAME}', lambda h, page, fid: h._json(*chat.stop(page, fid))),
+    # No guard: rereview.start answers 423 itself.
+    ('POST', rf'/api/rereview/{NAME}', Handler._post_rereview),
+    ('POST', rf'/api/draft/{NAME}', Handler._post_draft),
+    ('POST', rf'/api/draft/{NAME}/post', Handler._post_drafts),
+    ('POST', rf'/api/send-fixes/{NAME}',
+     lambda h, page: h._guarded(lambda: start_send_fixes(page), h._stored(page))),
+    ('DELETE', rf'/api/draft/{NAME}', lambda h, page: h._guarded(lambda: draft.discard(page), page)),
+    ('DELETE', rf'/api/reviews/{NAME}', Handler._delete_review),
+]
 
 
 def serve() -> int:

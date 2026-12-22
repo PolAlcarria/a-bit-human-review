@@ -2,9 +2,11 @@
 reviewer's own PR) has nothing to post; post has nothing to fix."""
 import support  # noqa: F401  first: points the tool at a scratch environment before it is imported
 
+import json
 import unittest
 
 import handoff
+import store
 
 DEC = {'title': 'Code review · my branch', 'saved_at': '2026-10-20T12:00:00', 'findings': {
     'C1': {'status': 'fix', 'title': 'Total is not rounded', 'severity': 'critical', 'note': '',
@@ -84,6 +86,13 @@ class PrReviewTest(unittest.TestCase):
         self.assertEqual(first_line(text), OWN_PR_FIRST)
         self.assertNotIn('When drafting comments', text)
         self.assertIn('Fix the findings under "To fix locally"', text)
+
+    def test_a_stored_anchor_without_a_line_reads_as_none(self):
+        name = self.pr_page('20261020-120009-pr-anchor')
+        dec = {'findings': {'C1': {'status': 'post', 'anchor': {'path': 'src/app/billing.py'}}}}
+        store.decisions_path(name).write_text(json.dumps(dec), encoding='utf-8')
+        text = handoff.summarize(name, handoff.page_state(name)[0], {}, for_claude=False)
+        self.assertIn('Comment on no code anchor', text)
 
     def test_the_reviewers_choice_of_mode_wins_over_the_built_one(self):
         name = self.pr_page('20261020-120008-pr-d', 'post')

@@ -5,6 +5,9 @@
 ### Fixed
 - A PR comment holding a Unicode line separator is no longer dropped when a re-review reads the PR's comments, and
   what `gh` prints is read as UTF-8 whatever the locale.
+- Discarding the drafts of a page that does not exist answers 404; it created an empty page folder before.
+- A stored comment line that is not usable no longer stops drafting, or a re-review once Claude has done its work.
+- An address with extra parts (`/api/decisions/x/<page>`) is a 404 for reading and saving too, not another page's.
 
 ## [0.9.0] - 2026-12-21
 

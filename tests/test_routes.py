@@ -168,6 +168,32 @@ class AccessTests(ServerTestCase):
             self.assertEqual([k for k, m in mocks.items() if m.called], [])
             shutdown.assert_not_called()
 
+    def test_extra_segments_on_reads_and_saves_are_404(self):
+        page = new_page()
+        for route in ('decisions', 'freshness', 'chat', 'handoff', 'activity'):
+            with self.subTest(route), features() as mocks:
+                self.assertEqual(request('GET', f'/api/{route}/x/{page}'), NOT_FOUND)
+                self.assertEqual([k for k, m in mocks.items() if m.called], [])
+        for path, body in ((f'/api/decisions/x/y/{page}', b'{"findings": {}}'),
+                           (f'/api/archive/x/{page}', b'{"archived": true}')):
+            with self.subTest(path), features() as mocks:
+                self.assertEqual(write('PUT', path, body), UNKNOWN_PAGE)
+                self.assertFalse(mocks['reviews.set_archived'].called)
+        self.assertFalse(store.decisions_path(page).exists())
+
+    def test_settings_takes_no_trailing_slash(self):
+        with features() as mocks:
+            self.assertEqual(write('PUT', '/api/settings/', b'{}'), UNKNOWN_PAGE)
+        self.assertFalse(mocks['chat.save_settings'].called)
+
+    def test_a_page_in_a_dot_folder_is_not_served(self):
+        support.write_page('.staging-routes')
+        self.assertEqual(request('GET', '/.staging-routes.html'), NOT_FOUND)
+
+    def test_discarding_the_drafts_of_an_unknown_page_is_404_and_creates_nothing(self):
+        self.assertEqual(write('DELETE', '/api/draft/no-such-page'), UNKNOWN_PAGE)
+        self.assertFalse((support.OUT / 'no-such-page').exists())
+
     def test_post_and_delete_take_one_trailing_slash(self):
         with features(), mock.patch.object(self.server, 'shutdown'):
             self.assertEqual(write('POST', '/api/shutdown/'), (200, {'ok': True}))
@@ -274,9 +300,9 @@ class BodyTests(ServerTestCase):
                  *((m, p.format(p=page), TOO_LARGE) for m, p in (
                      ('PUT', '/api/decisions/{p}'), ('POST', '/api/chat/{p}/C1'), ('POST', '/api/rereview/{p}'),
                      ('POST', '/api/draft/{p}'), ('POST', '/api/draft/{p}/post')))]
-        for method, path, expected in cases:
-            with self.subTest(method=method, path=path):
-                self.assertEqual(request(method, path, headers={**WRITE_HEADERS, 'Content-Length': over}), expected)
+        for (method, path, expected), length in itertools.product(cases, (over, '-1')):
+            with self.subTest(method=method, path=path, length=length):
+                self.assertEqual(request(method, path, headers={**WRITE_HEADERS, 'Content-Length': length}), expected)
         body = b'{"findings": {}}'
         with mock.patch.object(triage, 'MAX_BODY', len(body)):  # a body of exactly the limit is taken
             self.assertEqual(write('PUT', f'/api/decisions/{page}', body)[0], 200)
@@ -358,6 +384,17 @@ class WriteTests(ServerTestCase):
         self.assertEqual(list(own), ['C1'])
         self.assertIn(findings[0]['body'], prompt)
         self.assertNotIn(findings[1]['body'], prompt)
+
+    def test_a_stored_anchor_that_is_not_an_object_reads_as_none(self):
+        page = new_page(mode='post')
+        decide(page, {'C1': {'status': 'post', 'mode': 'comment', 'note': 'n', 'anchor': 'src/app/billing.py:42'},
+                      'W1': {'status': 'fix', 'anchor': ['x']}})
+        with features() as mocks:
+            self.assertEqual(write('POST', f'/api/draft/{page}'), (202, {'from': 'draft.start'}))
+        _page, _data, prompt, _version, own, _where = mocks['draft.start'].call_args.args
+        self.assertEqual(own, {'C1': {'body': 'n', 'anchor': None}})
+        self.assertIn('no code anchor', prompt)
+        self.assertEqual(request('GET', f'/api/decisions/{page}')[1]['findings']['W1']['anchor'], ['x'])  # as stored
 
     def test_post_and_send_fixes_follow_the_mode(self):
         post, fix, diff = new_page(mode='post'), new_page(mode='fix'), new_page(mode='post', kind='diff')
@@ -490,6 +527,31 @@ class RereviewLockTests(ServerTestCase):
         rereviewing(page)
         self.assertEqual(write('POST', f'/api/rereview/{page}', b'{"lines_only": true}'),
                          (423, rereview.locked_error({})))
+
+    def test_a_refused_save_releases_no_checkout(self):
+        locked, stale = new_page(), new_page(rereviewed=[{'from': '1' * 16, 'to': 'a' * 16, 'at': '2026-10-19'}])
+        rereviewing(locked)
+        handled, finish = threading.Event(), triage.Handler.finish
+
+        def finished(handler):  # the last thing a request does, so nothing is left to run after it
+            finish(handler)
+            handled.set()
+
+        with mock.patch.object(triage.Handler, 'finish', finished), \
+                mock.patch.object(triage, 'release_checkouts') as release:
+            for page, status in ((locked, 423), (stale, 409)):
+                with self.subTest(status):
+                    handled.clear()
+                    self.assertEqual(write('PUT', f'/api/decisions/{page}', b'{"findings": {}}')[0], status)
+                    self.assertTrue(handled.wait(5))
+            release.assert_not_called()
+
+    def test_archive_takes_the_locks_in_name_order(self):
+        first, second = new_page(pr=8), new_page(pr=8)
+        with mock.patch.object(rereview, 'guard', wraps=rereview.guard) as guard, \
+                mock.patch.object(triage.reviews, 'set_archived', return_value=True):
+            self.assertEqual(write('PUT', f'/api/archive/{second}', b'{"archived": true}')[0], 200)
+        self.assertEqual(guard.call_args_list, [mock.call(first), mock.call(second)])
 
     def test_what_is_checked_before_the_lock(self):
         page = new_page(rereviewed=[{'from': '1' * 16, 'to': 'a' * 16, 'at': '2026-10-19T12:30:00'}])
