@@ -496,7 +496,8 @@ class RereviewLockTests(ServerTestCase):
                         self.assertEqual(send('GET', path.format(p=page))[0].status, 200)
 
     def test_each_guarded_write_does_its_work_inside_the_lock(self):
-        page = new_page(mode='post', kind='diff')
+        # A diff review's card is its repo and branch: a repo of its own, so no other module's diff page shares it.
+        page = new_page(mode='post', kind='diff', repo_name='routes-lock')
         decide(page, {'C1': {'status': 'post'}})
         log, at_exit = [], []
         body = b'{"findings": {"C1": {"status": "post", "note": "new"}}}'

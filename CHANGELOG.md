@@ -8,6 +8,10 @@
 - Discarding the drafts of a page that does not exist answers 404; it created an empty page folder before.
 - A stored comment line that is not usable no longer stops drafting, or a re-review once Claude has done its work.
 - An address with extra parts (`/api/decisions/x/<page>`) is a 404 for reading and saving too, not another page's.
+- The diff review obeys the single-key shortcuts setting, and `[` and `]` work on keyboards that type them with Option.
+- A refused Send no longer stays on screen after a later one works.
+- A review with no findings no longer offers to send a chat message, and its keys do nothing instead of failing.
+- "Use as my note" adds the text under "Draft:" in fix mode, where it is not a PR comment.
 
 ## [0.9.0] - 2026-12-21
 

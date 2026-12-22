@@ -1,12 +1,9 @@
-'use strict';
 /* The diff review: every change of a branch since its base, read line by line. The reviewer selects lines and asks
    Claude about them or asks for a change; each selection is a thread. Threads live in the triage (decisions.json, as
    records with `user: true`), their chats in chat.json, as a review's findings do (see docs/behaviour.md). */
-const D = JSON.parse(document.getElementById('data').textContent);
-const SERVED = location.protocol === 'http:' || location.protocol === 'https:';
-const LS_KEY = 'finding-viewer:' + D.page;
-const CHAT_HIDDEN_KEY = 'finding-viewer:chat-hidden';
 const STEP = 20, CTX = 3;
+const NOTE_HEIGHT = { min: 0, max: 200 };
+const SETTINGS_REFUSED = 'Settings not saved: the viewer server refused them.';
 // The buttons under the chat when the server cannot say (a page opened as a file): the built-in ones (buttons.py).
 const DEFAULT_BUTTONS = [
   { label: 'Explain', prompt: 'Explain what this code does and why it may have been written this way.' },
@@ -15,11 +12,6 @@ const DEFAULT_BUTTONS = [
   { label: 'Word the change', prompt: 'Word a change request for the coding session about these lines. Follow my note if I wrote one.' },
 ];
 
-const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const base = p => p.split('/').pop();
-const dirOf = p => p.includes('/') ? p.slice(0, p.lastIndexOf('/') + 1) : '';
-const phrase = (k, one, many) => `${k} ${k === 1 ? one : many}`;
-const scrollBehavior = () => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth';
 // The folders of the changed files, as the list shows them: folders before files, each by name.
 function buildTree(paths) {
   const root = { name: '', path: '', dirs: new Map(), files: [] };
@@ -42,70 +34,15 @@ function treeOrder(node) {
   return [...sortedDirs(node).flatMap(treeOrder), ...sortedFiles(node)];
 }
 const PATHS = treeOrder(buildTree(Object.keys(D.files)));
-let announceTimer = null;
-function announce(text) {
-  const el = document.getElementById('announce');
-  if (!el) return;
-  el.textContent = '';
-  clearTimeout(announceTimer);
-  announceTimer = setTimeout(() => { el.textContent = text; }, 100);
-}
-// Rebuild a container and keep keyboard focus on the equivalent element.
-function rerender(el, html, attrs) {
-  const a = el.contains(document.activeElement) ? document.activeElement : null;
-  const want = a ? attrs.filter(k => a.hasAttribute(k)).map(k => [k, a.getAttribute(k)]) : [];
-  el.innerHTML = html;
-  if (!a || !want.length) return;
-  el.querySelector(want.map(([k, v]) => `[${k}="${CSS.escape(v)}"]`).join(''))?.focus({ preventScroll: true });
-}
-function markdown(src) {
-  if (!src) return '';
-  if (window.marked && window.DOMPurify) {
-    try { return DOMPurify.sanitize(marked.parse(src, { gfm: true })); } catch (e) { /* fall through to raw text */ }
-  }
-  return `<pre class="raw">${esc(src)}</pre>`;
-}
-function splitHighlighted(html) {
-  const lines = [], stack = [];
-  let cur = '';
-  const re = /(<span[^>]*>)|(<\/span>)|(\n)|([^<\n]+)|(<)/g;
-  let m;
-  while ((m = re.exec(html))) {
-    if (m[1]) { stack.push(m[1]); cur += m[1]; }
-    else if (m[2]) { stack.pop(); cur += m[2]; }
-    else if (m[3]) { cur += '</span>'.repeat(stack.length); lines.push(cur); cur = stack.join(''); }
-    else cur += m[0];
-  }
-  lines.push(cur);
-  return lines;
-}
-const hlCache = {};
-function highlightedLines(path) {
-  if (hlCache[path]) return hlCache[path];
-  const f = D.files[path];
-  let out = null;
-  try {
-    if (window.hljs && f.lang && hljs.getLanguage(f.lang)) {
-      out = splitHighlighted(hljs.highlight(f.lines.join('\n'), { language: f.lang, ignoreIllegals: true }).value);
-    }
-  } catch (e) { out = null; }
-  if (!out || out.length !== f.lines.length) out = f.lines.map(esc);
-  return (hlCache[path] = out);
-}
 
 /* ---------- state ---------- */
 
-let T = { updated: null, findings: {} };   // the triage: one record per thread, by id
-let CHAT = { threads: {} };
-let SETTINGS = { settings: { model: '', context: 'finding', shortcuts: true }, models: [], buttons: null };
-let HANDOFF = null;
 let curPath = PATHS[0] || null;            // the file on show
 let curId = null;                          // the thread on show
 let sel = null;                            // the selected lines: { path, a, b }
 let selAnchor = null;                      // where the selection started: { path, line }
 let filter = 'all';
 const EXTRA = {};                          // lines the reviewer opened beyond the hunks, by file: [[a, b], ...]
-let saveTimer = null, savePending = false, chatTimer = null, lastChatSig = '';
 
 const records = () => Object.entries(T.findings).filter(([, t]) => t && t.user === true && Array.isArray(t.locations) && t.locations.length);
 const statusOf = t => t.status === 'fix' || t.status === 'skip' ? t.status : null;
@@ -134,12 +71,6 @@ function payload() {
   return { page: D.page, title: D.title, subtitle: D.subtitle, session_id: D.session_id, pr: null, repo_root: D.repo_root,
     kind: 'diff', updated: T.updated, rereviews: 0, findings: Object.fromEntries(records()) };
 }
-function setSaved(text, warn = false) {
-  const el = document.getElementById('saved');
-  if (el.textContent === text && el.classList.contains('warn') === warn) return;
-  el.textContent = text;
-  el.classList.toggle('warn', warn);
-}
 function persist() {
   T.updated = new Date().toISOString();
   try { localStorage.setItem(LS_KEY, JSON.stringify(T)); } catch (e) { /* private mode: the server copy still works */ }
@@ -161,8 +92,9 @@ async function pushRemote() {
     });
     if (r.ok) { setSaved('Saved · Claude gets your change requests with your next message'); loadHandoff(); return true; }
     const err = (await r.json().catch(() => null))?.error;
+    const why = typeof err === 'string' ? err.trim() : '';
     setSaved(r.status === 404 ? 'Not saved to disk: the viewer server no longer has this review. Your threads are kept in this browser.'
-      : `Not saved to disk: ${typeof err === 'string' && err.trim() ? err.trim() : 'the viewer server refused the save'}. Your threads are kept in this browser.`, true);
+      : `Not saved to disk: ${why || 'the viewer server refused the save'}${/[.!?]$/.test(why) ? '' : '.'} Your threads are kept in this browser.`, true);
   } catch (e) {
     setSaved('Not saved to disk: the viewer server did not answer. Your threads are kept in this browser; run /findings to restart it.', true);
   }
@@ -258,7 +190,6 @@ function reveal(path) {
   dirPrefixes(path).forEach(k => FOLDED.delete(k));
   if (FOLDED.size !== before) saveFolded();
 }
-const filesIn = node => node.files.length + [...node.dirs.values()].reduce((n, d) => n + filesIn(d), 0);
 const allFilesIn = node => [...node.files, ...[...node.dirs.values()].flatMap(allFilesIn)];
 
 // Icons for the list of files, drawn in the text colour unless a rule colours them.
@@ -439,6 +370,9 @@ function fileTable(path) {
   return rows.join('');
 }
 
+// The keys the hint above the file names: only Escape while single-key shortcuts are off.
+const pickKeys = () => `${shortcutsOn() ? '<kbd>[</kbd> <kbd>]</kbd> change file · <kbd>/</kbd> search files · <kbd>c</kbd> chat · ' : ''}<kbd>Esc</kbd> clear`;
+
 function renderDetail() {
   const main = document.getElementById('detail');
   if (!curPath) { main.innerHTML = '<div class="empty">Nothing to show.</div>'; return; }
@@ -449,7 +383,7 @@ function renderDetail() {
   const i = PATHS.indexOf(curPath);
   const top = main.scrollTop;
   main.innerHTML = `<p class="hint pick">Click a line number (shift-click for a range), or drag over the code. Then ask Claude about it or ask for a change.
-      <kbd>[</kbd> <kbd>]</kbd> change file · <kbd>/</kbd> search files · <kbd>c</kbd> chat · <kbd>Esc</kbd> clear</p>
+      <span id="pick-keys">${pickKeys()}</span></p>
     <section class="card" id="file-card">
       <div class="card-h"><code class="path">${esc(curPath)}</code><span class="badge">${esc(f.status || 'modified')}</span>
         <span class="badge in">+${f.added.length}</span><span class="badge warn">−${del}</span>${f.truncated ? '<span class="badge warn">truncated: the page keeps the first 30000 lines</span>' : ''}
@@ -598,11 +532,6 @@ function renderThread() {
     <textarea id="note" rows="2" aria-label="Your note on these lines" placeholder="${st === 'fix' ? 'What the code should do instead. Claude follows it when it changes the code.' : 'Optional note. Becomes the change request once you pick “Request a change”.'}">${esc(t.note)}</textarea>`;
   autosize(document.getElementById('note'));
 }
-function autosize(el) {
-  if (!el) return;
-  el.style.height = 'auto';
-  el.style.height = Math.min(el.scrollHeight + 2, 200) + 'px';
-}
 document.getElementById('thread').addEventListener('click', e => {
   const act = e.target.closest('button')?.dataset.act;
   if (!act || !curId) return;
@@ -639,14 +568,21 @@ document.getElementById('statusFilter').addEventListener('click', e => {
 
 /* ---------- hand-off to the session ---------- */
 
-const SS = () => HANDOFF?.send;
-const sendBusy = () => SS()?.status === 'sending';
 const SEND_HINT = 'Type any prompt in the session and it gets your change requests.';
-let sendError = '', sendPosting = false, handoffTimer = null;
+let saveTimer = null;
+let savePending = false;  // a save is scheduled and has not started yet
+let sendError = '';  // a send the server refused: shown until the next try
+let sendPosting = false;  // a POST is in flight: set before its first await, so a second click cannot send again
+let handoffTimer = null;
+let lastSend;  // the send the last hand-off answer told of; undefined until the first one
 function updateSendButton() {
   const btn = document.getElementById('send-fixes'), why = document.getElementById('send-why');
   const X = SS(), to = HANDOFF?.session?.name || 'the session';
   const busy = sendBusy() || sendPosting;
+  // A refusal said before another send was made (here or in another tab) is not shown after it.
+  const send = `${X?.status || ''} ${X?.version || ''}`;
+  if (lastSend !== undefined && send !== lastSend) sendError = '';
+  if (HANDOFF) lastSend = send;
   const current = !!X && X.version === HANDOFF?.version;
   const sent = current && X.status === 'sent';
   const error = sendError || (current && X.status === 'failed' ? X.error || `The changes were not sent. ${SEND_HINT}` : '');
@@ -716,23 +652,6 @@ document.getElementById('copy').addEventListener('click', async () => {
 
 /* ---------- chat ---------- */
 
-const prettyModel = id => {
-  const m = /claude-([a-z]+)-(\d+)-(\d+)/.exec(id || '');
-  return m ? `${m[1][0].toUpperCase()}${m[1].slice(1)} ${m[2]}.${m[3]}` : (id || '');
-};
-const modelLabel = id => SETTINGS.models.find(o => o.id === id)?.label || id || 'Your Claude Code default';
-const chatHidden = () => document.body.classList.contains('chat-off');
-function setChatHidden(hidden) {
-  document.body.classList.toggle('chat-off', hidden);
-  try { localStorage.setItem(CHAT_HIDDEN_KEY, hidden ? '1' : ''); } catch (e) { /* private mode */ }
-  renderChatToggle();
-}
-function renderChatToggle() {
-  const btn = document.getElementById('chat-show');
-  btn.hidden = !chatHidden();
-  const busy = Object.values(CHAT.threads || {}).some(t => t.pending);
-  btn.innerHTML = `${busy ? '<span class="pulse" role="img" aria-label="Claude is answering" title="Claude is answering"></span>' : '💬'} Show chat`;
-}
 function renderChatSub() {
   const th = CHAT.threads?.[curId];
   const s = SETTINGS.settings;
@@ -741,8 +660,7 @@ function renderChatSub() {
   document.getElementById('chat-sub').textContent = `${modelLabel(s.model)} · ${ctx} · read-only.`;
 }
 function renderQuick() {
-  const list = Array.isArray(SETTINGS.buttons?.diff) ? SETTINGS.buttons.diff : DEFAULT_BUTTONS;
-  document.getElementById('quick').innerHTML = list.map(b => `<button type="button" data-q="${esc(b.prompt)}">${esc(b.label)}</button>`).join('');
+  showQuick(Array.isArray(SETTINGS.buttons?.diff) ? SETTINGS.buttons.diff : DEFAULT_BUTTONS);
 }
 function renderChat() {
   const box = document.getElementById('msgs');
@@ -762,49 +680,19 @@ function renderChat() {
     send.disabled = true;
     return;
   }
-  const th = CHAT.threads?.[curId];
-  const msgs = th?.messages || [];
-  const sig = `${curId}:${msgs.length}:${!!th?.pending}`;
-  const secs = th?.pending ? Math.max(0, Math.round(Date.now() / 1000 - th.pending.started)) : 0;
-  const pendingWord = th?.pending ? `Claude: ${th.pending.status || 'Thinking'}…` : '';
-  send.disabled = !!th?.pending;
-  if (sig === lastChatSig && th?.pending) {
-    const word = box.querySelector('.pending [role="status"]'), clock = box.querySelector('.pending .secs');
-    if (word && clock) {
-      if (word.textContent !== pendingWord) word.textContent = pendingWord;
-      clock.firstChild.nodeValue = `${secs}s`;
-      return;
-    }
-  }
-  let html = msgs.length ? '' : '<p class="hint">Ask about these lines: why they are written this way, what could break, or how else they could look. Or ask Claude to word the change request.</p>';
-  for (const m of msgs) {
-    if (m.role === 'user') { html += `<div class="msg user">${esc(m.text)}</div>`; continue; }
-    if (m.role === 'system') { html += `<p class="msg system">${esc(m.text)}</p>`; continue; }
-    const spend = typeof m.cost === 'number' ? ` · $${m.cost.toFixed(2)}`
-      : m.context_tokens ? ` · read ${Math.round(m.context_tokens / 1000)}k tokens of context` : '';
-    const cost = (m.model ? ` · ${prettyModel(m.model)}` : '') + spend;
-    const steps = m.steps?.length ? `<details class="steps"><summary>${m.steps.length} step${m.steps.length > 1 ? 's' : ''}${cost}</summary>${m.steps.map(esc).join('<br>')}</details>`
-      : cost ? `<div class="steps">${cost.slice(3)}</div>` : '';
-    html += `<div class="msg claude${m.stopped ? ' stopped' : m.error ? ' error' : ''}"><div class="who">Claude</div>${markdown(m.text)}${steps}</div>`;
-  }
-  if (th?.pending) html += `<div class="pending"><span class="pulse"></span><span><span role="status">${esc(pendingWord)}</span> <span class="secs" aria-hidden="true">${secs}s</span></span></div>`;
-  const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
-  box.innerHTML = html;
-  box.querySelectorAll('.msg.claude pre code').forEach(c => {
-    const kind = c.classList.contains('language-change') ? 'change' : c.classList.contains('language-comment') ? 'comment' : '';
-    if (kind) {
-      const btn = Object.assign(document.createElement('button'), { type: 'button', className: 'linkbtn usenote', textContent: kind === 'change' ? 'Use as change request' : 'Use as my note' });
-      btn.dataset.text = c.textContent;
-      btn.dataset.kind = kind;
-      c.closest('pre').after(btn);
-    } else if (window.hljs) {
-      try { hljs.highlightElement(c); } catch (e) { /* leave unhighlighted */ }
-    }
-  });
-  if (sig !== lastChatSig || atBottom) box.scrollTop = box.scrollHeight;
-  lastChatSig = sig;
-  renderChatSub();
+  const hint = '<p class="hint">Ask about these lines: why they are written this way, what could break, or how else they could look. Or ask Claude to word the change request.</p>';
+  if (renderMessages(curId, hint)) renderChatSub();
 }
+
+function useButton(code) {
+  const kind = code.classList.contains('language-change') ? 'change' : code.classList.contains('language-comment') ? 'comment' : '';
+  if (!kind) return null;
+  const btn = Object.assign(document.createElement('button'), { type: 'button', className: 'linkbtn usenote', textContent: kind === 'change' ? 'Use as change request' : 'Use as my note' });
+  btn.dataset.kind = kind;
+  return btn;
+}
+
+const chatLoaded = () => renderList();
 document.getElementById('msgs').addEventListener('click', e => {
   const b = e.target.closest('.usenote');
   if (!b || !curId) return;
@@ -816,135 +704,56 @@ document.getElementById('msgs').addEventListener('click', e => {
   repaintFile();
   document.getElementById('note')?.focus();
 });
-async function loadChat() {
-  if (SERVED) {
-    try {
-      const r = await fetch('/api/chat/' + encodeURIComponent(D.page), { cache: 'no-store' });
-      if (r.ok) { CHAT = await r.json(); CHAT.threads ??= {}; }
-    } catch (e) { /* server off: keep the last known chat */ }
-  }
-  renderChat();
-  renderChatToggle();
-  renderList();
-  clearTimeout(chatTimer);
-  if (Object.values(CHAT.threads || {}).some(t => t.pending)) chatTimer = setTimeout(loadChat, 1000);
-}
-function chatError(text) {
-  const box = document.getElementById('msgs');
-  box.insertAdjacentHTML('beforeend', `<div class="msg claude error"><div class="who">Not sent</div>${esc(text)}</div>`);
-  box.scrollTop = box.scrollHeight;
-  announce(`Not sent: ${text}`);
-}
 async function sendChat(text) {
   text = (text || '').trim();
   if (!text || !SERVED) return;
   if (!curId) return chatError('Select lines in the diff first: the chat is about those lines.');
   // The server finds the thread's lines in the saved triage, so the thread must be saved before its first message.
   await pushRemote();
-  const id = curId;
-  try {
-    const r = await fetch(`/api/chat/${encodeURIComponent(D.page)}/${encodeURIComponent(id)}`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Finding-Viewer': '1' }, body: JSON.stringify({ message: text }),
-    });
-    const body = await r.json().catch(() => ({}));
-    if (!r.ok) return chatError(body.error || 'The viewer server refused the message and gave no reason. Run /findings to restart it, then send again.');
-    const input = document.getElementById('chatin');
-    input.value = '';
-    input.style.height = 'auto';
-    CHAT.threads ??= {};
-    CHAT.threads[id] = body.thread;
-    loadChat();
-  } catch (e) {
-    chatError('The viewer server is off. Run /findings to restart it.');
-  }
+  await postChat(curId, text);
 }
-document.getElementById('chatform').addEventListener('submit', e => { e.preventDefault(); sendChat(document.getElementById('chatin').value); });
-document.getElementById('chatin').addEventListener('input', e => { e.target.style.height = 'auto'; e.target.style.height = e.target.scrollHeight + 2 + 'px'; });
+wireChat();
+// The review page takes Cmd+Enter in its document listener; here the box has its own.
 document.getElementById('chatin').addEventListener('keydown', e => {
   if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); sendChat(e.target.value); }
 });
-document.getElementById('quick').addEventListener('click', e => {
-  const b = e.target.closest('button[data-q]');
-  if (b) sendChat(b.dataset.q);
-});
-document.getElementById('chat-hide').addEventListener('click', () => setChatHidden(true));
-document.getElementById('chat-show').addEventListener('click', () => setChatHidden(false));
 
 /* ---------- settings (the model; the buttons come from chat-buttons.json) ---------- */
 
-function renderSettings() {
-  const s = SETTINGS.settings;
-  const known = SETTINGS.models.some(o => o.id === s.model);
-  const sel = document.getElementById('set-model');
-  sel.innerHTML = SETTINGS.models.map(o => `<option value="${esc(o.id)}">${esc(o.label)}</option>`).join('') + '<option value="__custom">Other model id…</option>';
-  sel.value = known ? s.model : '__custom';
-  const custom = document.getElementById('set-custom');
-  custom.hidden = known;
-  if (!known) custom.value = s.model;
-  document.querySelectorAll('input[name="set-ctx"]').forEach(r => { r.checked = r.value === s.context; });
-  const fork = document.getElementById('fork-avail');
-  const rs = CHAT.review_session;
-  fork.className = 'hint' + (rs?.available ? '' : ' warn');
-  fork.textContent = rs?.available ? `Session that wrote this code: ${rs.id}.`
-    : 'No session on record for this page (the diff was opened outside Claude Code), so threads use the selected lines only.';
-  renderChatSub();
-}
 async function loadSettings() {
-  if (SERVED) {
-    try {
-      const r = await fetch('/api/settings', { cache: 'no-store' });
-      if (r.ok) SETTINGS = await r.json();
-    } catch (e) { /* keep defaults */ }
-  }
+  if (SERVED) await fetchSettings();
   renderSettings();
   renderQuick();
+  renderKeyHints();
 }
-async function saveSettings() {
-  const sel = document.getElementById('set-model'), custom = document.getElementById('set-custom');
-  const model = sel.value === '__custom' ? custom.value.trim() : sel.value;
-  const context = document.querySelector('input[name="set-ctx"]:checked')?.value || 'finding';
-  const out = document.getElementById('set-saved');
-  if (sel.value === '__custom' && !model) { out.textContent = 'Type a model id.'; return; }
-  try {
-    const r = await fetch('/api/settings', {
-      method: 'PUT', headers: { 'Content-Type': 'application/json', 'X-Finding-Viewer': '1' },
-      body: JSON.stringify({ model, context, shortcuts: SETTINGS.settings.shortcuts !== false }),
-    });
-    const body = await r.json().catch(() => ({}));
-    if (!r.ok) { out.textContent = body.error || 'Settings not saved: the viewer server refused them.'; out.className = 'hint warn'; return; }
-    SETTINGS = { ...SETTINGS, ...body, buttons: SETTINGS.buttons };
-    out.textContent = 'Saved for all review pages.';
-    out.className = 'hint';
-    renderChatSub();
-  } catch (e) {
-    out.textContent = 'Viewer server is off. Run /findings to restart it.';
-    out.className = 'hint warn';
-  }
+
+// What names a single key, once the settings say whether those are on.
+function renderKeyHints() {
+  chatKeyTitles();
+  search.placeholder = shortcutsOn() ? 'Search files…  ( / )' : 'Search files…';
+  const hint = document.getElementById('pick-keys');
+  if (hint) hint.innerHTML = pickKeys();
 }
-function toggleSettings(open) {
-  document.getElementById('settings').hidden = !open;
-  document.getElementById('gear').classList.toggle('on', open);
-  if (open) renderSettings();
+
+const forkText = rs => rs?.available ? `Session that wrote this code: ${rs.id}.`
+  : 'No session on record for this page (the diff was opened outside Claude Code), so threads use the selected lines only.';
+function settingsSaved() {
+  renderChatSub();
+  renderKeyHints();
 }
-document.getElementById('gear').addEventListener('click', () => toggleSettings(document.getElementById('settings').hidden));
-document.getElementById('set-done').addEventListener('click', () => toggleSettings(false));
-document.getElementById('settings').addEventListener('change', e => {
-  if (e.target.id === 'set-model') {
-    const custom = document.getElementById('set-custom');
-    custom.hidden = e.target.value !== '__custom';
-    if (!custom.hidden) { custom.focus(); return; }
-  }
-  saveSettings();
-});
 
 /* ---------- keys ---------- */
 
 document.addEventListener('keydown', e => {
-  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  // Option is allowed for [ and ] only, which Spanish, German or French Mac layouts type with it. Elsewhere Alt with a
+  // letter opens a menu.
+  if (e.metaKey || e.ctrlKey || (e.altKey && e.key !== '[' && e.key !== ']')) return;
   const tag = (e.target.tagName || '').toLowerCase();
   const typing = tag === 'input' || tag === 'textarea' || tag === 'select' || e.target.isContentEditable;
   if (e.key === 'Escape' && sel && !typing) { window.getSelection?.()?.removeAllRanges(); return setSel(null); }
   if (typing || e.target.closest?.('dialog')) return;
+  // Single-key shortcuts off (for speech input): only Escape acts.
+  if (!shortcutsOn() && e.key.length === 1) return;
   const keys = {
     c: () => { if (chatHidden()) setChatHidden(false); document.getElementById('chatin').focus(); },
     '/': () => search.focus(),
@@ -958,9 +767,7 @@ document.addEventListener('visibilitychange', () => { if (document.visibilitySta
 
 /* ---------- start ---------- */
 
-let startHidden = false;
-try { startHidden = localStorage.getItem(CHAT_HIDDEN_KEY) === '1'; } catch (e) { /* private mode */ }
-setChatHidden(startHidden);
+restoreChatHidden();
 renderHeader();
 renderQuick();
 updateToolbar();

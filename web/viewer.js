@@ -1,60 +1,21 @@
-const D = JSON.parse(document.getElementById('data').textContent);
 const ORDER = ['critical', 'warning', 'suggestion', 'question', 'finding'];
 const LABEL = { critical: 'Critical', warning: 'Warning', suggestion: 'Suggestion', question: 'Question', finding: 'Finding' };
 const CTX = 12, STEP = 20;
-const SERVED = location.protocol === 'http:' || location.protocol === 'https:';
-// A re-review rebuilds the page under the same name: a copy kept before it (old findings, old lines) is not this page's.
-const LS_KEY = 'finding-viewer:' + D.page + ((D.rereviewed || []).length ? ':' + D.rereviewed.length : '');
-const CHAT_HIDDEN_KEY = 'finding-viewer:chat-hidden';
-const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-// Rebuild a container and keep keyboard focus on the equivalent element, so Enter on a button never drops focus to <body>.
-// When there is no equivalent, `fallback(old)` (asked before the rebuild) lists what to focus instead, in order:
-// selectors inside the container, or elements.
-function rerender(el, html, attrs, fallback) {
-  const a = el.contains(document.activeElement) ? document.activeElement : null;
-  const want = a ? attrs.filter(k => a.hasAttribute(k)).map(k => [k, a.getAttribute(k)]) : [];
-  const instead = a && fallback ? fallback(a) : [];
-  el.innerHTML = html;
-  if (!a) return;
-  const same = want.length ? el.querySelector(want.map(([k, v]) => `[${k}="${CSS.escape(v)}"]`).join('')) : null;
-  (same || instead.map(s => typeof s === 'string' ? el.querySelector(s) : s).find(x => x?.isConnected))?.focus({ preventScroll: true });
-}
+const NOTE_HEIGHT = { min: 60, max: Infinity };
+const SETTINGS_REFUSED = 'Settings not saved: the viewer server refused them. Run /findings to restart it, then try again.';
 // What identifies a focusable element inside the code cards: a line number, or a "more lines" button.
 const CARD_KEYS = ['data-path', 'data-line', 'data-act', 'data-key'];
 // A link in a card (Open in VS Code, GitHub, a finding badge) has no equivalent after a rebuild: focus its card.
 const cardFallback = old => old.closest('.card[id]') ? ['#' + CSS.escape(old.closest('.card[id]').id)] : [];
-// Smooth scrolling, unless the system asks for less motion.
-const scrollBehavior = () => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth';
-const base = p => p.split('/').pop();
-// A count with its noun: "1 comment", "2 comments".
-const phrase = (k, one, many) => `${k} ${k === 1 ? one : many}`;
-// Screen readers hear events that leave no status text of their own (anchor moves, Copied, draft states, chat replies).
-// Clearing first and setting a moment later makes a repeated message count as new.
-let announceTimer = null;
-function announce(text) {
-  const el = document.getElementById('announce');
-  if (!el) return;
-  el.textContent = '';
-  clearTimeout(announceTimer);
-  announceTimer = setTimeout(() => { el.textContent = text; }, 100);
-}
 const hiddenSev = new Set();
 const windows = {};
-const hlCache = {};
 let statusFilter = 'all';
 let current = 0;
-let T = { updated: null, findings: {} };
 let saveTimer = null;
 let savePending = false;  // a save is scheduled and has not started yet (saveTimer is never reset after it fires)
-let CHAT = { threads: {} };
-let chatTimer = null;
-let lastChatSig = '';
 let lastListSig = '';
 let pendingThreads = [];
-let SETTINGS = { settings: { model: '', context: 'finding', shortcuts: true }, models: [] };
-const shortcutsOn = () => SETTINGS.settings.shortcuts !== false;
 let FRESH = null;
-let HANDOFF = null;
 let freshTimer = null;
 
 const lineMap = {};
@@ -140,13 +101,6 @@ function payload() {
     ...(MODES.includes(T.mode) ? { mode: T.mode } : {}), updated: T.updated, rereviews: (D.rereviewed || []).length, findings };
 }
 
-function setSaved(text, warn = false) {
-  const el = document.getElementById('saved');
-  if (el.textContent === text && el.classList.contains('warn') === warn) return;  // a live region: same text, say nothing
-  el.textContent = text;
-  el.classList.toggle('warn', warn);
-}
-
 function persist() {
   T.updated = new Date().toISOString();
   try {
@@ -218,42 +172,6 @@ async function loadState() {
 }
 
 /* ---------- rendering ---------- */
-
-function splitHighlighted(html) {
-  const lines = [], stack = [];
-  let cur = '';
-  const re = /(<span[^>]*>)|(<\/span>)|(\n)|([^<\n]+)|(<)/g;
-  let m;
-  while ((m = re.exec(html))) {
-    if (m[1]) { stack.push(m[1]); cur += m[1]; }
-    else if (m[2]) { stack.pop(); cur += m[2]; }
-    else if (m[3]) { cur += '</span>'.repeat(stack.length); lines.push(cur); cur = stack.join(''); }
-    else cur += m[0];
-  }
-  lines.push(cur);
-  return lines;
-}
-
-function highlightedLines(path) {
-  if (hlCache[path]) return hlCache[path];
-  const f = D.files[path];
-  let out = null;
-  try {
-    if (window.hljs && f.lang && hljs.getLanguage(f.lang)) {
-      out = splitHighlighted(hljs.highlight(f.lines.join('\n'), { language: f.lang, ignoreIllegals: true }).value);
-    }
-  } catch (e) { out = null; }
-  if (!out || out.length !== f.lines.length) out = f.lines.map(esc);
-  return (hlCache[path] = out);
-}
-
-function markdown(src) {
-  if (!src) return '';
-  if (window.marked && window.DOMPurify) {
-    try { return DOMPurify.sanitize(marked.parse(src, { gfm: true })); } catch (e) { /* fall through to raw text */ }
-  }
-  return `<pre class="raw">${esc(src)}</pre>`;
-}
 
 function renderHeader() {
   document.getElementById('title').textContent = D.title;
@@ -458,11 +376,10 @@ function closeDrafts() { document.getElementById('drafts').close(); }
 
 /* ---------- Send fixes to session: the triage goes to the open review session now (handoff.send_fixes) ---------- */
 
-const SS = () => HANDOFF?.send;
-const sendBusy = () => SS()?.status === 'sending';
 const SEND_HINT = 'Type any prompt in the review session and it gets the triage.';
-let sendError = '';  // a send the server refused (no open session, nothing to fix): shown until the next try
 let lastSendStatus;  // undefined until the first hand-off answer, so the state on page load is not announced
+let lastSend;  // that status with the version it sent: undefined until the first answer
+let sendError = '';  // a send the server refused (no open session, nothing to fix): shown until the next try
 let sendPosting = false;  // a POST is in flight: set before its first await, so a second click cannot send again
 
 function updateSendButton() {
@@ -470,8 +387,9 @@ function updateSendButton() {
   const X = SS(), to = HANDOFF?.session?.name || 'the review session';
   const busy = sendBusy() || sendPosting;
   const st = X?.status || '';
-  // A refusal said about an earlier state is not shown for this one.
-  if (lastSendStatus !== undefined && st !== lastSendStatus) sendError = '';
+  // A refusal said before another send was made (here or in another tab) is not shown after it.
+  const send = `${st} ${X?.version || ''}`;
+  if (lastSend !== undefined && send !== lastSend) sendError = '';
   // A send of the triage as it is now: once it changes, the button offers to send again.
   const current = !!X && X.version === HANDOFF?.version;
   const sent = current && X.status === 'sent';
@@ -493,7 +411,7 @@ function updateSendButton() {
     else if (st === 'sent') announce(`Sent to ${X.to || to}.`);
     else if (st === 'failed') announce(X.error || `The fixes were not sent. ${SEND_HINT}`);
   }
-  if (HANDOFF) lastSendStatus = st;
+  if (HANDOFF) { lastSendStatus = st; lastSend = send; }
 }
 
 async function sendFixes() {
@@ -1236,9 +1154,7 @@ function renderDetail() {
 // Everything that names a single-key shortcut follows the setting: the legend under the finding, the hint under the
 // anchor, the key hints in the triage buttons, the note's placeholder and the (h) in the chat buttons' titles.
 function renderKeys() {
-  const on = shortcutsOn();
-  document.getElementById('chat-show').title = on ? 'Show the chat with Claude (h)' : 'Show the chat with Claude';
-  document.getElementById('chat-hide').title = on ? 'Hide the chat (h)' : 'Hide the chat';
+  chatKeyTitles();
   const el = document.getElementById('keys');
   const local = fixMode();
   if (el) el.innerHTML = shortcutsOn()
@@ -1264,11 +1180,6 @@ function refreshTriage() {
   note.placeholder = notePlaceholder();
   note.setAttribute('aria-label', noteLabel());
   document.querySelectorAll('.usenote').forEach(b => { b.textContent = useLabel(); });
-}
-
-function autosize(el) {
-  el.style.height = 'auto';
-  el.style.height = Math.max(60, el.scrollHeight + 2) + 'px';
 }
 
 /* ---------- is the reviewed code still current? ---------- */
@@ -1443,12 +1354,6 @@ async function loadFreshness(force = false) {
 
 /* ---------- chat with Claude ---------- */
 
-const prettyModel = id => {
-  const m = /claude-([a-z]+)-(\d+)-(\d+)/.exec(id || '');
-  return m ? `${m[1][0].toUpperCase()}${m[1].slice(1)} ${m[2]}.${m[3]}` : (id || '');
-};
-const modelLabel = id => SETTINGS.models.find(o => o.id === id)?.label || id || 'Your Claude Code default';
-
 function renderChatSub() {
   const f = D.findings[current];
   const th = CHAT.threads?.[f?.id];
@@ -1459,68 +1364,28 @@ function renderChatSub() {
     `${esc(modelLabel(s.model))} · ${esc(ctx)} · read-only. ${shortcutsOn() ? 'Press <kbd>c</kbd> to type.' : 'Click below to type.'}`;
 }
 
-function renderSettings() {
-  const s = SETTINGS.settings;
-  const known = SETTINGS.models.some(o => o.id === s.model);
-  const sel = document.getElementById('set-model');
-  sel.innerHTML = SETTINGS.models.map(o => `<option value="${esc(o.id)}">${esc(o.label)}</option>`).join('') +
-    '<option value="__custom">Other model id…</option>';
-  sel.value = known ? s.model : '__custom';
-  const custom = document.getElementById('set-custom');
-  custom.hidden = known;
-  if (!known) custom.value = s.model;
-  document.querySelectorAll('input[name="set-ctx"]').forEach(r => { r.checked = r.value === s.context; });
-  document.getElementById('set-keys').checked = s.shortcuts !== false;
-  const rs = CHAT.review_session;
-  const avail = document.getElementById('fork-avail');
-  avail.className = 'hint' + (rs?.available ? '' : ' warn');
-  avail.textContent = rs?.available
-    ? `Review session for this page: ${rs.id}. Threads that already started keep their context.`
-    : "This page has no review session on record (for example, a review opened by hand), so its new threads use the finding only.";
+const forkText = rs => rs?.available
+  ? `Review session for this page: ${rs.id}. Threads that already started keep their context.`
+  : "This page has no review session on record (for example, a review opened by hand), so its new threads use the finding only.";
+
+function settingsSaved() {
   renderChatSub();
+  renderKeys();
 }
 
 async function loadSettings() {
   if (!SERVED) return;
-  try {
-    const r = await fetch('/api/settings', { cache: 'no-store' });
-    if (r.ok) SETTINGS = await r.json();
-  } catch (e) { /* keep defaults */ }
+  await fetchSettings();
   renderSettings();
   renderKeys();
   renderQuick();
 }
 
-// The quick buttons under the chat: the developer's own (chat-buttons.json), else the ones in the page.
 function renderQuick() {
   const list = SETTINGS.buttons?.finding;
   if (!Array.isArray(list)) return;
-  document.getElementById('quick').innerHTML = list.map(b => `<button data-q="${esc(b.prompt)}">${esc(b.label)}</button>`).join('');
+  showQuick(list);
   syncLock();
-}
-
-async function saveSettings() {
-  const sel = document.getElementById('set-model');
-  const custom = document.getElementById('set-custom');
-  const model = sel.value === '__custom' ? custom.value.trim() : sel.value;
-  const context = document.querySelector('input[name="set-ctx"]:checked')?.value || 'finding';
-  const out = document.getElementById('set-saved');
-  if (sel.value === '__custom' && !model) { out.textContent = 'Type a model id.'; return; }
-  try {
-    const r = await fetch('/api/settings', {
-      method: 'PUT', headers: { 'Content-Type': 'application/json', 'X-Finding-Viewer': '1' }, body: JSON.stringify({ model, context, shortcuts: document.getElementById('set-keys').checked }),
-    });
-    const body = await r.json().catch(() => ({}));
-    if (!r.ok) { out.textContent = body.error || 'Settings not saved: the viewer server refused them. Run /findings to restart it, then try again.'; out.className = 'hint warn'; return; }
-    SETTINGS = body;
-    out.textContent = 'Saved for all review pages.';
-    out.className = 'hint';
-    renderChatSub();
-    renderKeys();
-  } catch (e) {
-    out.textContent = 'Viewer server is off. Run /findings to restart it.';
-    out.className = 'hint warn';
-  }
 }
 
 function renderChat() {
@@ -1528,66 +1393,39 @@ function renderChat() {
   const box = document.getElementById('msgs');
   const send = document.getElementById('chatsend');
   document.getElementById('chat-title').textContent = f ? `Discuss ${f.id} with Claude` : 'Discuss with Claude';
-  if (!f) return;
+  // A review with no findings has nothing to chat about.
+  document.getElementById('quick').hidden = !f;
+  if (!f) {
+    send.disabled = true;
+    return;
+  }
   if (!SERVED) {
     box.innerHTML = '<p class="hint">Chat needs the viewer server. Reopen this review with /findings.</p>';
     send.disabled = true;
     return;
   }
-  const th = CHAT.threads?.[f.id];
-  const msgs = th?.messages || [];
-  const sig = `${f.id}:${msgs.length}:${!!th?.pending}`;
-  const secs = th?.pending ? Math.max(0, Math.round(Date.now() / 1000 - th.pending.started)) : 0;
-  const pendingWord = th?.pending ? `Claude: ${th.pending.status || 'Thinking'}…` : '';
-  send.disabled = !!th?.pending;
-  // While waiting, only the seconds tick. They stay out of the status region so a screen reader does not re-read it.
-  if (sig === lastChatSig && th?.pending) {
-    const word = box.querySelector('.pending [role="status"]'), clock = box.querySelector('.pending .secs');
-    if (word && clock) {
-      if (word.textContent !== pendingWord) word.textContent = pendingWord;
-      clock.firstChild.nodeValue = `${secs}s`;
-      return;
-    }
-  }
-  let html = msgs.length ? '' : `<p class="hint">Ask anything about ${esc(f.id)}: is it real, what's the fix, or draft the PR comment. Claude gets the finding, its code and your note, and can read the rest of the repo.</p>`;
-  for (const m of msgs) {
-    if (m.role === 'user') { html += `<div class="msg user">${esc(m.text)}</div>`; continue; }
-    // A line the page added: a re-review moved the code on since this chat started (rereview.py).
-    if (m.role === 'system') { html += `<p class="msg system">${esc(m.text)}</p>`; continue; }
-    const spend = typeof m.cost === 'number' ? ` · $${m.cost.toFixed(2)}`
-      : m.context_tokens ? ` · read ${Math.round(m.context_tokens / 1000)}k tokens of context` : '';
-    const cost = (m.model ? ` · ${prettyModel(m.model)}` : '') + spend;
-    const steps = m.steps?.length ? `<details class="steps"><summary>${m.steps.length} step${m.steps.length > 1 ? 's' : ''}${cost}</summary>${m.steps.map(esc).join('<br>')}</details>`
-      : cost ? `<div class="steps">${cost.slice(3)}</div>` : '';
-    html += `<div class="msg claude${m.stopped ? ' stopped' : m.error ? ' error' : ''}"><div class="who">Claude</div>${markdown(m.text)}${steps}</div>`;
-  }
-  if (th?.pending) html += `<div class="pending"><span class="pulse"></span><span><span role="status">${esc(pendingWord)}</span> <span class="secs" aria-hidden="true">${secs}s</span></span></div>`;
-  const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
-  box.innerHTML = html;
-  box.querySelectorAll('.msg.claude pre code').forEach(c => {
-    if (c.classList.contains('language-comment')) {
-      const btn = Object.assign(document.createElement('button'), { className: 'linkbtn usenote', textContent: useLabel() });
-      btn.dataset.text = c.textContent;
-      c.closest('pre').after(btn);
-    } else if (window.hljs) {
-      try { hljs.highlightElement(c); } catch (e) { /* leave unhighlighted */ }
-    }
-  });
-  if (sig !== lastChatSig || atBottom) box.scrollTop = box.scrollHeight;
-  lastChatSig = sig;
+  const hint = `<p class="hint">Ask anything about ${esc(f.id)}: is it real, what's the fix, or draft the PR comment. Claude gets the finding, its code and your note, and can read the rest of the repo.</p>`;
+  if (!renderMessages(f.id, hint)) return;
   renderChatSub();
   syncLock();
 }
 
-async function loadChat() {
-  if (SERVED) {
-    try {
-      const r = await fetch('/api/chat/' + encodeURIComponent(D.page), { cache: 'no-store' });
-      if (r.ok) { CHAT = await r.json(); CHAT.threads ??= {}; }
-    } catch (e) { /* server off: keep the last known chat */ }
-  }
-  renderChat();
-  renderChatToggle();
+function useButton(code) {
+  if (!code.classList.contains('language-comment')) return null;
+  return Object.assign(document.createElement('button'), { className: 'linkbtn usenote', textContent: useLabel() });
+}
+
+async function sendChat(text) {
+  text = (text || '').trim();
+  const f = D.findings[current];
+  if (!text || !SERVED || !f) return;
+  if (locked()) return chatError(LOCK_WHY);
+  if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; await pushRemote(); }
+  const r = await postChat(f.id, text);
+  if (r?.ok || r?.status === 423) loadActivity();  // 423: a re-review another tab started, so lock this one too
+}
+
+function chatLoaded() {
   // The poll runs every second while Claude answers; rebuild the list only when a thread starts, ends or grows.
   const listSig = JSON.stringify(Object.entries(CHAT.threads || {}).map(([id, t]) => [id, !!t.pending, (t.messages || []).length]));
   if (listSig !== lastListSig) { lastListSig = listSig; renderList(); }
@@ -1599,55 +1437,6 @@ async function loadChat() {
     if (!last?.stopped) announce(last?.error ? `Claude could not answer about ${id}.` : `Claude answered about ${id}.`);
   }
   pendingThreads = waiting;
-  clearTimeout(chatTimer);
-  if (Object.values(CHAT.threads || {}).some(t => t.pending)) chatTimer = setTimeout(loadChat, 1000);
-}
-
-const chatHidden = () => document.body.classList.contains('chat-off');
-
-function setChatHidden(hidden) {
-  document.body.classList.toggle('chat-off', hidden);
-  try { localStorage.setItem(CHAT_HIDDEN_KEY, hidden ? '1' : ''); } catch (e) { /* private mode: the choice lasts until reload */ }
-  renderChatToggle();
-}
-
-function renderChatToggle() {
-  const btn = document.getElementById('chat-show');
-  btn.hidden = !chatHidden();
-  const busy = Object.values(CHAT.threads || {}).some(t => t.pending);
-  btn.innerHTML = `${busy ? '<span class="pulse" role="img" aria-label="Claude is answering" title="Claude is answering"></span>' : '💬'} Show chat`;
-}
-
-function chatError(text) {
-  const box = document.getElementById('msgs');
-  box.insertAdjacentHTML('beforeend', `<div class="msg claude error"><div class="who">Not sent</div>${esc(text)}</div>`);
-  box.scrollTop = box.scrollHeight;
-  announce(`Not sent: ${text}`);
-}
-
-async function sendChat(text) {
-  text = (text || '').trim();
-  if (!text || !SERVED) return;
-  if (locked()) return chatError(LOCK_WHY);
-  const f = D.findings[current];
-  if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; await pushRemote(); }
-  try {
-    const r = await fetch(`/api/chat/${encodeURIComponent(D.page)}/${encodeURIComponent(f.id)}`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Finding-Viewer': '1' }, body: JSON.stringify({ message: text }),
-    });
-    const body = await r.json().catch(() => ({}));
-    if (r.status === 423) loadActivity();  // a re-review another tab started: lock this one too
-    if (!r.ok) return chatError(body.error || 'The viewer server refused the message and gave no reason. Run /findings to restart it, then send again.');
-    const input = document.getElementById('chatin');
-    input.value = '';
-    input.style.height = 'auto';
-    CHAT.threads ??= {};
-    CHAT.threads[f.id] = body.thread;
-    loadChat();
-    loadActivity();
-  } catch (e) {
-    chatError('The viewer server is off. Run /findings to restart it.');
-  }
 }
 
 function useAsNote(text) {
@@ -1656,7 +1445,7 @@ function useAsNote(text) {
   const t = tri(f.id);
   const draft = text.trim();
   // As your own comment the draft replaces the text; as a note it goes under what you already wrote.
-  t.note = !ownComment() && (t.note || '').trim() ? `${t.note.trim()}\n\nComment draft:\n${draft}` : draft;
+  t.note = !ownComment() && (t.note || '').trim() ? `${t.note.trim()}\n\n${fixMode() ? 'Draft' : 'Comment draft'}:\n${draft}` : draft;
   persist();
   const note = document.getElementById('note');
   note.value = t.note;
@@ -1669,7 +1458,7 @@ function useAsNote(text) {
 /* ---------- actions ---------- */
 
 function select(i, push = true) {
-  if (i < 0 || i >= D.findings.length) return;
+  if (!D.findings[i]) return;  // also with none to select: a review without findings, or all of them filtered out
   current = i;
   renderList();
   renderDetail();
@@ -1683,6 +1472,7 @@ function select(i, push = true) {
 function setStatus(status) {
   if (locked()) return lockedSay();
   const f = D.findings[current];
+  if (!f) return;
   const t = tri(f.id);
   t.status = t.status === status ? null : status;
   delete t.recheck;  // you looked at it again
@@ -1693,6 +1483,7 @@ function setStatus(status) {
 
 function clearStatus() {
   if (locked()) return lockedSay();
+  if (!D.findings[current]) return;
   const t = tri(D.findings[current].id);
   t.status = null;
   delete t.recheck;
@@ -1872,36 +1663,7 @@ document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') { loadHandoff(); loadActivity(); }
   if (document.visibilityState === 'visible' && (!FRESH || Date.now() / 1000 - FRESH.checked_at > 60)) loadFreshness();
 });
-document.getElementById('chatform').addEventListener('submit', e => {
-  e.preventDefault();
-  sendChat(document.getElementById('chatin').value);
-});
-document.getElementById('chatin').addEventListener('input', e => {
-  e.target.style.height = 'auto';
-  e.target.style.height = e.target.scrollHeight + 2 + 'px';
-});
-document.getElementById('quick').addEventListener('click', e => {
-  const b = e.target.closest('button[data-q]');
-  if (b) sendChat(b.dataset.q);
-});
-function toggleSettings(open) {
-  const panel = document.getElementById('settings');
-  panel.hidden = !open;
-  document.getElementById('gear').classList.toggle('on', open);
-  if (open) renderSettings();
-}
-document.getElementById('gear').addEventListener('click', () => toggleSettings(document.getElementById('settings').hidden));
-document.getElementById('chat-hide').addEventListener('click', () => setChatHidden(true));
-document.getElementById('chat-show').addEventListener('click', () => setChatHidden(false));
-document.getElementById('set-done').addEventListener('click', () => toggleSettings(false));
-document.getElementById('settings').addEventListener('change', e => {
-  if (e.target.id === 'set-model') {
-    const custom = document.getElementById('set-custom');
-    custom.hidden = e.target.value !== '__custom';
-    if (!custom.hidden) { custom.focus(); return; }
-  }
-  saveSettings();
-});
+wireChat();
 document.getElementById('msgs').addEventListener('click', e => {
   const b = e.target.closest('.usenote');
   if (b) useAsNote(b.dataset.text);
@@ -2009,9 +1771,7 @@ document.addEventListener('keydown', e => {
 });
 
 document.getElementById('home').hidden = !SERVED;
-let startHidden = false;
-try { startHidden = localStorage.getItem(CHAT_HIDDEN_KEY) === '1'; } catch (e) { /* private mode: start with the chat shown */ }
-setChatHidden(startHidden);
+restoreChatHidden();
 renderHeader();
 updateToolbar();
 const startAt = D.findings.findIndex(f => '#' + encodeURIComponent(f.id) === location.hash);
