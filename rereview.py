@@ -23,7 +23,6 @@ import datetime as dt
 import json
 import re
 import shutil
-import subprocess
 import time
 from pathlib import Path
 from typing import Callable, Iterator
@@ -406,7 +405,7 @@ def start(page: str, data: dict, dec: dict, discard_drafts: bool, lines_only: bo
     if fresh.get('status') not in ('behind', 'rewritten') or not head or head == ref:
         return 409, {'error': 'There is nothing new to review: the last check finds no commit after the reviewed one. '
                               'Check again if you expected some.'}
-    if not freshness.has_commit(data.get('repo_root') or '', head):
+    if not store.has_commit(data.get('repo_root') or '', head, timeout=30):
         return 409, {'error': f'The new head {head[:8]} is not in the local clone, so it cannot be read. Check again '
                               'to fetch it.'}
     if lines_only and (fresh.get('status') != 'behind' or fresh.get('affected') or 'affected' not in fresh):
@@ -743,15 +742,12 @@ def _stage(page: str, job: str, st: dict, old: dict, new: dict, changed: dict,
 
 def _gh_list(endpoint: str) -> list[dict] | None:
     """Every item of a paged GitHub list (one JSON object per line through --jq), or None when gh fails."""
-    try:
-        r = subprocess.run(['gh', 'api', endpoint, '--paginate', '--jq', '.[]'], capture_output=True, text=True,
-                           timeout=60)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if r.returncode != 0:
+    printed = store.gh('api', endpoint, '--paginate', '--jq', '.[]', timeout=60)
+    if printed is None:
         return None
     out = []
-    for line in r.stdout.splitlines():
+    # Not splitlines(): a comment body may hold a raw U+2028, which would cut its line in two.
+    for line in filter(None, printed.split('\n')):
         try:
             item = json.loads(line)
         except ValueError:

@@ -5,6 +5,7 @@ author_said reaches the page and the hand-off."""
 import support  # noqa: F401  first: points the tool at a scratch environment before it is imported
 
 import json
+import subprocess
 import unittest
 from unittest import mock
 
@@ -102,6 +103,13 @@ class FindingThreadsTest(unittest.TestCase):
             text, threads = rereview.pr_comments(support.sample_page('x'), POSTED)
         self.assertEqual(text, 'Other comments on the PR: none.')
         self.assertEqual([c['id'] for c in threads['C1']], [1, 2])
+
+    def test_a_comment_holding_a_line_separator_is_read_whole(self):
+        items = [comment(1, 'Caf\u00e9\u2028second line'), comment(2, 'Next.')]
+        printed = ''.join(json.dumps(c, ensure_ascii=False) + '\n' for c in items)
+        answer = subprocess.CompletedProcess(args=[], returncode=0, stdout=printed, stderr='')
+        with mock.patch.object(store.subprocess, 'run', return_value=answer):
+            self.assertEqual(rereview._gh_list('repos/acme/billing/pulls/4242/comments'), items)
 
 
 class PromptTest(unittest.TestCase):

@@ -19,7 +19,7 @@ def pull(number: int, head_sha: str, head_ref: str, default_branch: str = 'devel
 
 def lookup(pulls: list[dict], sha: str = REVIEWED) -> int | None:
     answer = subprocess.CompletedProcess(args=[], returncode=0, stdout=json.dumps(pulls), stderr='')
-    with mock.patch('render.subprocess.run', return_value=answer):
+    with mock.patch('store.subprocess.run', return_value=answer):
         return render.pr_for_commit(support.WORK, sha, 'acme/billing')
 
 
@@ -44,7 +44,7 @@ class PrForCommitTest(unittest.TestCase):
 
     def test_a_failed_lookup_finds_no_pr(self):
         failed = subprocess.CompletedProcess(args=[], returncode=1, stdout='', stderr='HTTP 404')
-        with mock.patch('render.subprocess.run', return_value=failed):
+        with mock.patch('store.subprocess.run', return_value=failed):
             self.assertIsNone(render.pr_for_commit(support.WORK, REVIEWED, 'acme/billing'))
 
 
