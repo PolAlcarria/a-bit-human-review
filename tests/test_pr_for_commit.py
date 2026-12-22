@@ -26,21 +26,21 @@ def lookup(pulls: list[dict], sha: str = REVIEWED) -> int | None:
 class PrForCommitTest(unittest.TestCase):
     """render.pr_for_commit: which PR a saved report's reviewed commit belongs to."""
 
-    def test_the_pr_whose_head_is_the_reviewed_commit(self):
-        self.assertEqual(lookup([pull(4242, REVIEWED, 'feature/rounding')]), 4242)
-
-    def test_the_pr_whose_head_moved_on_after_the_review(self):
-        # The author pushed after the review: GitHub still lists the PR for the reviewed commit, at a newer head.
-        self.assertEqual(lookup([pull(4242, LATER, 'feature/rounding')]), 4242)
-
-    def test_a_release_pr_from_the_default_branch_is_skipped(self):
-        self.assertIsNone(lookup([pull(4300, REVIEWED, 'develop')]))
-
-    def test_the_feature_pr_wins_over_a_release_pr_that_also_holds_the_commit(self):
-        self.assertEqual(lookup([pull(4300, OTHER, 'develop'), pull(4242, LATER, 'feature/rounding')]), 4242)
-
-    def test_two_prs_holding_the_commit_at_other_heads_are_ambiguous(self):
-        self.assertIsNone(lookup([pull(4242, LATER, 'feature/rounding'), pull(4243, OTHER, 'feature/rounding-v2')]))
+    def test_which_pr_holds_the_reviewed_commit(self):
+        feature = 'feature/rounding'
+        cases = [  # (case, the PRs gh lists for the commit, the PR picked)
+            ('the PR whose head is the commit', [pull(4242, REVIEWED, feature)], 4242),
+            # The author pushed after the review: GitHub still lists the PR for the commit, at a newer head.
+            ('the PR whose head moved on after the review', [pull(4242, LATER, feature)], 4242),
+            ('a release PR from the default branch is skipped', [pull(4300, REVIEWED, 'develop')], None),
+            ('the feature PR wins over a release PR',
+             [pull(4300, OTHER, 'develop'), pull(4242, LATER, feature)], 4242),
+            ('two PRs at other heads are ambiguous',
+             [pull(4242, LATER, feature), pull(4243, OTHER, 'feature/rounding-v2')], None),
+        ]
+        for case, pulls, number in cases:
+            with self.subTest(case):
+                self.assertEqual(lookup(pulls), number)
 
     def test_a_failed_lookup_finds_no_pr(self):
         failed = subprocess.CompletedProcess(args=[], returncode=1, stdout='', stderr='HTTP 404')

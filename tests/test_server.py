@@ -82,29 +82,20 @@ class AccessTests(ServerTestCase):
         self.assertNotEqual(triage.PORT, 47321)
         self.assertTrue(str(paths.OUT).startswith(str(support.SCRATCH)))
 
-    def test_put_without_viewer_header_is_forbidden_and_writes_nothing(self):
-        page = page_name(5)
-        support.write_page(page)
-        status, body = request('PUT', f'/api/decisions/{page}', {'findings': {}, 'rereviews': 0},
-                               headers={'Content-Type': 'application/json'})
-        self.assertEqual((status, body), (403, {'error': 'forbidden'}))
-        self.assertFalse(decisions_file(page).exists())
-
-    def test_put_with_foreign_host_is_forbidden_and_writes_nothing(self):
-        page = page_name(7)
-        support.write_page(page)
-        headers = {'Host': 'evil.example', **WRITE_HEADERS}
-        status, body = request('PUT', f'/api/decisions/{page}', {'findings': {}, 'rereviews': 0}, headers=headers)
-        self.assertEqual((status, body), (403, {'error': 'forbidden'}))
-        self.assertFalse(decisions_file(page).exists())
-
-    def test_put_with_foreign_origin_is_forbidden_and_writes_nothing(self):
-        page = page_name(8)
-        support.write_page(page)
-        headers = {'Origin': 'http://evil.example', **WRITE_HEADERS}
-        status, body = request('PUT', f'/api/decisions/{page}', {'findings': {}, 'rereviews': 0}, headers=headers)
-        self.assertEqual((status, body), (403, {'error': 'forbidden'}))
-        self.assertFalse(decisions_file(page).exists())
+    def test_a_foreign_put_is_forbidden_and_writes_nothing(self):
+        cases = [  # (case, page number, headers)
+            ('without the viewer header', 5, {'Content-Type': 'application/json'}),
+            ('with a foreign host', 7, {'Host': 'evil.example', **WRITE_HEADERS}),
+            ('with a foreign origin', 8, {'Origin': 'http://evil.example', **WRITE_HEADERS}),
+        ]
+        for case, number, headers in cases:
+            with self.subTest(case):
+                page = page_name(number)
+                support.write_page(page)
+                status, body = request('PUT', f'/api/decisions/{page}', {'findings': {}, 'rereviews': 0},
+                                       headers=headers)
+                self.assertEqual((status, body), (403, {'error': 'forbidden'}))
+                self.assertFalse(decisions_file(page).exists())
 
 
 class SaveTests(ServerTestCase):
@@ -142,29 +133,24 @@ class SaveTests(ServerTestCase):
                          (400, {'error': 'mode must be post or fix'}))
         self.assertFalse(decisions_file(page).exists())
 
-    def test_put_with_stale_rereviews_count_is_409(self):
-        page = page_name(11)
-        support.write_page(page, support.sample_page(page, rereviewed=[
-            {'from': '1111111122222222', 'to': 'abcdef1234567890', 'at': '2026-10-19T12:30:00'}]))
-        status, body = request('PUT', f'/api/decisions/{page}', {'findings': {}, 'rereviews': 0})
-        self.assertEqual(status, 409)
-        self.assertEqual(body['error'], 'This review was re-reviewed at abcdef12 after this tab loaded it, '
-                                        'so this change was not saved. Reload the page.')
-        self.assertFalse(decisions_file(page).exists())
-
-    def test_put_without_rereviews_count_is_409(self):
-        page = page_name(21)
-        support.write_page(page, support.sample_page(page, rereviewed=[
-            {'from': '1111111122222222', 'to': 'abcdef1234567890', 'at': '2026-10-19T12:30:00'}]))
-        status, body = request('PUT', f'/api/decisions/{page}', {'findings': {}})
-        self.assertEqual(status, 409)
-        self.assertIn('re-reviewed at abcdef12', body['error'])
-
-    def test_put_with_current_rereviews_count_is_saved(self):
-        page = page_name(31)
-        support.write_page(page, support.sample_page(page, rereviewed=[
-            {'from': '1111111122222222', 'to': 'abcdef1234567890', 'at': '2026-10-19T12:30:00'}]))
-        self.assertEqual(request('PUT', f'/api/decisions/{page}', {'findings': {}, 'rereviews': 1})[0], 200)
+    def test_a_save_after_a_re_review_needs_the_current_count(self):
+        stale = ('This review was re-reviewed at abcdef12 after this tab loaded it, '
+                 'so this change was not saved. Reload the page.')
+        cases = [  # (case, page number, count sent, status, what the error says)
+            ('a stale count', 11, {'rereviews': 0}, 409, stale),
+            ('no count', 21, {}, 409, stale),
+            ('the current count', 31, {'rereviews': 1}, 200, None),
+        ]
+        for case, number, count, expected, error in cases:
+            with self.subTest(case):
+                page = page_name(number)
+                support.write_page(page, support.sample_page(page, rereviewed=[
+                    {'from': '1111111122222222', 'to': 'abcdef1234567890', 'at': '2026-10-19T12:30:00'}]))
+                status, body = request('PUT', f'/api/decisions/{page}', {'findings': {}, **count})
+                self.assertEqual(status, expected)
+                if error:
+                    self.assertEqual(body['error'], error)
+                    self.assertFalse(decisions_file(page).exists())
 
     def test_put_is_refused_with_423_while_a_rereview_runs(self):
         page = page_name(10)

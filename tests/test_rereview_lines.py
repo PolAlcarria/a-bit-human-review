@@ -3,7 +3,6 @@
 import support  # noqa: F401  first: points the tool at a scratch environment before it is imported
 
 import json
-import subprocess
 import unittest
 from unittest import mock
 
@@ -11,12 +10,7 @@ import jobs
 import render
 import rereview
 import store
-
-GIT = ['git', '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false']
-
-
-def git(repo, *args):
-    return subprocess.run([*GIT, '-C', str(repo), *args], capture_output=True, text=True, check=True).stdout.strip()
+from support import git
 
 
 def make_repo(name):

@@ -67,105 +67,68 @@ class FixtureTranscriptTest(unittest.TestCase):
     def setUpClass(cls):
         cls.turns = read_turns(support.FIXTURES / 'transcript.jsonl')
 
-    def test_fixture_gives_three_turns(self):
+    def test_the_fixture_is_read_into_three_turns(self):
         self.assertEqual(len(self.turns), 3)
-
-    def test_first_turn_prompt_is_the_request(self):
-        self.assertEqual(self.turns[0]['prompt'],
+        first, second, third = self.turns
+        self.assertEqual(first['prompt'],
                          'Review https://github.com/acme/billing/pull/4242 and open it in the finding viewer')
-
-    def test_first_turn_texts_are_its_assistant_texts_in_order(self):
-        self.assertEqual(self.turns[0]['texts'],
-                         ['Fetching the diff.', '## Critical\n- Rounding bug at src/app/billing.py:42'])
-
-    def test_first_turn_tools_are_the_whole_tool_use_block(self):
-        self.assertEqual(self.turns[0]['tools'], [{'type': 'tool_use', 'id': 't1', 'name': 'Bash',
-                                                   'input': {'command': 'gh pr diff 4242 --repo acme/billing'}}])
-
-    def test_first_turn_keeps_cwd_and_session(self):
-        self.assertEqual((self.turns[0]['cwd'], self.turns[0]['session']), ('/work/billing', 'sess-0001-aaaa'))
-
-    def test_first_turn_is_not_a_handoff(self):
-        self.assertIs(self.turns[0]['handoff'], False)
-
-    def test_triage_attachment_marks_second_turn_as_handoff(self):
-        t = self.turns[1]
-        self.assertEqual((t['prompt'], t['texts'], t['tools'], t['handoff']),
+        self.assertEqual(first['texts'], ['Fetching the diff.', '## Critical\n- Rounding bug at src/app/billing.py:42'])
+        # tools holds the whole tool_use block.
+        self.assertEqual(first['tools'], [{'type': 'tool_use', 'id': 't1', 'name': 'Bash',
+                                           'input': {'command': 'gh pr diff 4242 --repo acme/billing'}}])
+        self.assertEqual((first['cwd'], first['session']), ('/work/billing', 'sess-0001-aaaa'))
+        self.assertIs(first['handoff'], False)
+        # A triage attachment marks the second turn as a handoff; a peer handback starts the third as one.
+        self.assertEqual((second['prompt'], second['texts'], second['tools'], second['handoff']),
                          ('Thanks, what next?', ['I will post C1.'], [], True))
-
-    def test_peer_handback_starts_third_turn_as_handoff(self):
-        t = self.turns[2]
-        self.assertEqual((t['prompt'], t['texts'], t['handoff']),
+        self.assertEqual((third['prompt'], third['texts'], third['handoff']),
                          ('Finding-viewer posted the review on PR #4242', ['Noted.', 'Still the same turn.'], True))
-
-    def test_sidechain_text_is_in_no_turn(self):
         self.assertEqual([x for t in self.turns for x in t['texts'] if 'sidechain' in x], [])
+
+    def test_the_turn_checks_on_the_fixture(self):
+        self.assertEqual([names_viewer(t) for t in self.turns], [True, False, False])
+        self.assertEqual([ran_findings(t) for t in self.turns], [False, False, False])
+        self.assertEqual([handed_back(self.turns, i) for i in range(3)], [False, True, True])
+        self.assertEqual(find_pr(self.turns, 0), (4242, 'acme/billing', True))
 
     def test_missing_file_gives_no_turns(self):
         self.assertEqual(read_turns(support.SCRATCH / 'missing.jsonl'), [])
 
-    def test_fixture_names_the_viewer_in_the_first_turn_only(self):
-        self.assertEqual([names_viewer(t) for t in self.turns], [True, False, False])
-
-    def test_fixture_runs_no_findings_command(self):
-        self.assertEqual([ran_findings(t) for t in self.turns], [False, False, False])
-
-    def test_fixture_handed_back_from_second_turn_on(self):
-        self.assertEqual([handed_back(self.turns, i) for i in range(3)], [False, True, True])
-
-    def test_fixture_first_turn_is_about_pr_4242_fetched(self):
-        self.assertEqual(find_pr(self.turns, 0), (4242, 'acme/billing', True))
-
 
 class ReadTurnsTest(unittest.TestCase):
-    def read(self, name, lines):
-        return read_turns(write_jsonl(name, lines))
-
-    def test_string_prompt_is_kept_as_it_is(self):
-        turns = self.read('string_prompt.jsonl', [user('hello'), assistant(text('hi'))])
-        self.assertEqual((turns[0]['prompt'], turns[0]['texts']), ('hello', ['hi']))
-
-    def test_list_prompt_joins_its_text_blocks_with_newlines(self):
-        turns = self.read('list_prompt.jsonl', [user([text('first'), text('second')]), assistant(text('ok'))])
-        self.assertEqual(turns[0]['prompt'], 'first\nsecond')
-
-    def test_tool_result_line_does_not_split_the_turn(self):
-        turns = self.read('tool_result.jsonl', [
-            user('go'),
-            assistant({'type': 'tool_use', 'id': 'a', 'name': 'Bash', 'input': {'command': 'ls'}}),
-            user([{'type': 'tool_result', 'tool_use_id': 'a', 'content': 'x'}]),
-            assistant(text('after')),
-        ])
-        self.assertEqual((len(turns), turns[0]['texts'], len(turns[0]['tools'])), (1, ['after'], 1))
-
-    def test_assistant_line_before_any_prompt_starts_an_empty_turn(self):
-        turns = self.read('no_prompt.jsonl', [assistant(text('orphan'))])
-        self.assertEqual((turns[0]['prompt'], turns[0]['texts']), ('', ['orphan']))
-
-    def test_non_json_lines_are_skipped(self):
-        turns = self.read('bad_line.jsonl', ['garbage {', user('p'), assistant(text('a'))])
-        self.assertEqual([(t['prompt'], t['texts']) for t in turns], [('p', ['a'])])
-
-    def test_attachment_without_triage_text_is_not_a_handoff(self):
-        att = {'type': 'attachment', 'attachment': {'type': 'hook_additional_context', 'content': 'hello'}}
-        turns = self.read('plain_attachment.jsonl', [user('p'), att])
-        self.assertIs(turns[0]['handoff'], False)
-
-    def test_triage_attachment_before_any_prompt_is_ignored(self):
-        att = {'type': 'attachment', 'attachment': {'type': 'hook_additional_context',
-                                                    'content': 'Finding-viewer triage for "X" (1 to post)'}}
-        turns = self.read('early_attachment.jsonl', [att, user('p')])
-        self.assertEqual((len(turns), turns[0]['handoff']), (1, False))
-
-    def test_peer_message_with_triage_body_starts_a_handoff_turn(self):
-        turns = self.read('peer_triage.jsonl', [user('p'), peer('Triage of "Code review" (1 to post)'), assistant(text('y'))])
-        self.assertEqual((len(turns), turns[1]['prompt'], turns[1]['handoff'], turns[1]['texts']),
-                         (2, 'Triage of "Code review" (1 to post)', True, ['y']))
-
-    def test_peer_message_from_a_user_origin_does_not_start_a_turn(self):
-        origin = {'type': 'user', 'isMeta': True, 'origin': {'kind': 'user', 'body': 'Finding-viewer posted the review'}}
-        turns = self.read('user_origin.jsonl', [user('p'), origin])
-        self.assertEqual([t['prompt'] for t in turns], ['p'])
+    def test_transcript_lines_become_turns(self):
+        ls = {'type': 'tool_use', 'id': 'a', 'name': 'Bash', 'input': {'command': 'ls'}}
+        plain = {'type': 'attachment', 'attachment': {'type': 'hook_additional_context', 'content': 'hello'}}
+        early = {'type': 'attachment', 'attachment': {'type': 'hook_additional_context',
+                                                      'content': 'Finding-viewer triage for "X" (1 to post)'}}
+        triage = 'Triage of "Code review" (1 to post)'
+        from_user = {'type': 'user', 'isMeta': True,
+                     'origin': {'kind': 'user', 'body': 'Finding-viewer posted the review'}}
+        cases = [  # (case, lines, each turn as (prompt, texts, number of tools, handoff))
+            ('a string prompt is kept as it is', [user('hello'), assistant(text('hi'))], [('hello', ['hi'], 0, False)]),
+            ('a list prompt joins its text blocks with newlines',
+             [user([text('first'), text('second')]), assistant(text('ok'))], [('first\nsecond', ['ok'], 0, False)]),
+            ('a tool result line does not split the turn',
+             [user('go'), assistant(ls), tool_result('a', 'x'), assistant(text('after'))],
+             [('go', ['after'], 1, False)]),
+            ('an assistant line before any prompt starts an empty turn', [assistant(text('orphan'))],
+             [('', ['orphan'], 0, False)]),
+            ('lines that are not JSON are skipped', ['garbage {', user('p'), assistant(text('a'))],
+             [('p', ['a'], 0, False)]),
+            ('an attachment without triage text is not a handoff', [user('p'), plain], [('p', [], 0, False)]),
+            ('a triage attachment before any prompt is ignored', [early, user('p')], [('p', [], 0, False)]),
+            ('a peer message with a triage body starts a handoff turn',
+             [user('p'), peer(triage), assistant(text('y'))], [('p', [], 0, False), (triage, ['y'], 0, True)]),
+            ('a peer message from a user origin starts no turn', [user('p'), from_user], [('p', [], 0, False)]),
+            ('a string origin does not raise', [user('p', origin='cli'), assistant(text('a'))],
+             [('p', ['a'], 0, False)]),
+            ('a meta row with a notification origin starts no turn',
+             [user('p'), {**notification('toolu_x'), 'isMeta': True}, assistant(text('a'))], [('p', ['a'], 0, False)]),
+        ]
+        for case, lines, expected in cases:
+            with self.subTest(case):
+                turns = read_turns(write_jsonl('read.jsonl', lines))
+                self.assertEqual([(t['prompt'], t['texts'], len(t['tools']), t.get('handoff', False)) for t in turns], expected)
 
 
 class BackgroundTurnsTest(unittest.TestCase):
@@ -185,61 +148,27 @@ class BackgroundTurnsTest(unittest.TestCase):
             assistant(text('Two findings.'), tool_use('toolu_rf1', 'ReportFindings', findings=[])),
         ])
 
-    def test_background_skill_launch_is_kept_on_its_turn(self):
-        turns = self.read('bg_skill.jsonl', [
-            user('go'),
-            assistant(tool_use('toolu_bg1', 'Skill', skill='code-review')),
-            tool_result('toolu_bg1', SKILL_LAUNCH_RESULT),
-        ])
-        self.assertEqual((len(turns), turns[0]['background']), (1, ['toolu_bg1']))
-
-    def test_background_agent_is_kept_once(self):
-        turns = self.read('bg_agent.jsonl', [
-            user('go'),
-            assistant(tool_use('toolu_a1', 'Agent', prompt='review', run_in_background=True)),
-            tool_result('toolu_a1', 'Async agent launched successfully. You will be notified when it is done.'),
-        ])
-        self.assertEqual(turns[0]['background'], ['toolu_a1'])
-
-    def test_agent_without_run_in_background_is_not_background(self):
-        turns = self.read('fg_agent.jsonl', [user('go'), assistant(tool_use('toolu_a2', 'Agent', prompt='review'))])
-        self.assertEqual(turns[0]['background'], [])
-
-    def test_bash_saying_running_in_the_background_is_not_background(self):
-        turns = self.read('bg_bash.jsonl', [
-            user('go'),
-            assistant(tool_use('toolu_b1', 'Bash', command='sleep 100')),
-            tool_result('toolu_b1', 'Command running in the background'),
-        ])
-        self.assertEqual(turns[0]['background'], [])
-
-    def test_foreground_agent_that_mentions_the_background_is_not_background(self):
-        turns = self.read('fg_result.jsonl', [
-            user('go'),
-            assistant(tool_use('toolu_a3', 'Agent', prompt='index it')),
-            tool_result('toolu_a3', 'Done. The indexer keeps running in the background.'),
-        ])
-        self.assertEqual(turns[0]['background'], [])
-
-    def test_null_text_in_a_result_does_not_raise(self):
-        turns = self.read('null_text.jsonl', [
-            user('go'),
-            assistant(tool_use('toolu_a4', 'Agent', prompt='x', run_in_background=True)),
-            user([{'type': 'tool_result', 'tool_use_id': 'toolu_a4', 'content': [{'type': 'text', 'text': None}]}]),
-        ])
-        self.assertEqual((len(turns), turns[0]['background']), (1, ['toolu_a4']))
-
-    def test_string_origin_does_not_raise(self):
-        turns = self.read('str_origin.jsonl', [user('p', origin='cli'), assistant(text('a'))])
-        self.assertEqual((len(turns), turns[0]['prompt'], turns[0]['texts']), (1, 'p', ['a']))
-
-    def test_meta_row_with_a_notification_origin_does_not_start_a_turn(self):
-        turns = self.read('meta_notification.jsonl', [
-            user('p'),
-            {**notification('toolu_x'), 'isMeta': True},
-            assistant(text('a')),
-        ])
-        self.assertEqual((len(turns), turns[0]['texts']), (1, ['a']))
+    def test_which_calls_of_a_turn_run_in_the_background(self):
+        launched = 'Async agent launched successfully. You will be notified when it is done.'
+        cases = [  # (case, the call, its result or None, the turn's background ids)
+            ('a background skill launch', tool_use('toolu_bg1', 'Skill', skill='code-review'), SKILL_LAUNCH_RESULT,
+             ['toolu_bg1']),
+            ('a background agent is kept once', tool_use('toolu_a1', 'Agent', prompt='review', run_in_background=True),
+             launched, ['toolu_a1']),
+            ('an agent without run_in_background', tool_use('toolu_a2', 'Agent', prompt='review'), None, []),
+            ('Bash saying it runs in the background', tool_use('toolu_b1', 'Bash', command='sleep 100'),
+             'Command running in the background', []),
+            ('a foreground agent mentioning the background', tool_use('toolu_a3', 'Agent', prompt='index it'),
+             'Done. The indexer keeps running in the background.', []),
+            ('a null text in a result does not raise',
+             tool_use('toolu_a4', 'Agent', prompt='x', run_in_background=True),
+             [{'type': 'text', 'text': None}], ['toolu_a4']),
+        ]
+        for case, call, result, expected in cases:
+            with self.subTest(case):
+                lines = [user('go'), assistant(call)] + ([tool_result(call['id'], result)] if result else [])
+                turns = self.read('background.jsonl', lines)
+                self.assertEqual((len(turns), turns[0]['background']), (1, expected))
 
     def test_asks_review_follows_a_notification_of_a_notification(self):
         turns = self.read('bg_chain.jsonl', [
@@ -254,8 +183,14 @@ class BackgroundTurnsTest(unittest.TestCase):
         ])
         self.assertEqual((turns[2]['continues'], asks_review(turns[2], turns), asks_review(turns[2])), (1, True, False))
 
-    def test_notification_starts_a_turn_of_its_own(self):
-        self.assertEqual(len(self.launch_and_notify('notify_count.jsonl')), 2)
+    def test_a_notification_starts_a_turn_that_continues_the_launching_one(self):
+        turns = self.launch_and_notify('notify.jsonl')
+        self.assertEqual(len(turns), 2)
+        # Only the rows after the notification are in its turn.
+        self.assertEqual((turns[1]['texts'], turns[1]['tools']),
+                         (['Two findings.'], [tool_use('toolu_rf1', 'ReportFindings', findings=[])]))
+        self.assertEqual(turns[1]['continues'], 0)
+        self.assertEqual((launched_background(turns[0]), launched_background(turns[1])), (True, False))
 
     def test_notification_turn_keeps_the_prompt_and_handoff_of_the_launch(self):
         cases = ((user(self.PROMPT), False), (peer('Triage of "Code review" (1 to post)'), True))
@@ -264,14 +199,6 @@ class BackgroundTurnsTest(unittest.TestCase):
                 turns = self.launch_and_notify('notify_prompt.jsonl', first)
                 self.assertEqual(turns[0]['handoff'], handed)
                 self.assertEqual((turns[1]['prompt'], turns[1]['handoff']), (turns[0]['prompt'], handed))
-
-    def test_notification_turn_has_only_the_rows_after_the_notification(self):
-        turns = self.launch_and_notify('notify_rows.jsonl')
-        self.assertEqual((turns[1]['texts'], turns[1]['tools']),
-                         (['Two findings.'], [tool_use('toolu_rf1', 'ReportFindings', findings=[])]))
-
-    def test_notification_turn_continues_the_launching_turn(self):
-        self.assertEqual(self.launch_and_notify('notify_continues.jsonl')[1]['continues'], 0)
 
     def test_launching_turn_is_found_by_tool_use_id_past_another_prompt(self):
         turns = self.read('bg_between.jsonl', [
@@ -298,10 +225,6 @@ class BackgroundTurnsTest(unittest.TestCase):
         turns = self.read('bg_first.jsonl', [notification('toolu_bg1'), assistant(text('Late.'))])
         self.assertEqual((turns[0]['prompt'], 'continues' in turns[0], turns[0]['texts']), ('', False, ['Late.']))
 
-    def test_launched_background_is_true_for_the_launching_turn_only(self):
-        turns = self.launch_and_notify('bg_flag.jsonl')
-        self.assertEqual((launched_background(turns[0]), launched_background(turns[1])), (True, False))
-
     def test_notification_turn_asks_for_review_through_its_launching_turn(self):
         turns = self.read('bg_ask.jsonl', [
             user('check my branch, open it in the finding viewer'),
@@ -314,129 +237,95 @@ class BackgroundTurnsTest(unittest.TestCase):
 
 
 class NamesViewerTest(unittest.TestCase):
-    def test_slash_findings_names_the_viewer(self):
-        self.assertIs(names_viewer(turn('/findings')), True)
-
-    def test_plugin_command_names_the_viewer(self):
-        self.assertIs(names_viewer(turn('review PR 12, then /a-bit-human-review:findings')), True)
-
-    def test_plugin_command_name_alone_never_counts(self):
-        self.assertIs(names_viewer(turn('<command-name>/a-bit-human-review:findings</command-name>')), False)
-
-    def test_plugin_skill_inside_a_path_does_not_count(self):
-        self.assertIs(names_viewer(turn('see ~/.claude/plugins/cache/x/a-bit-human-review:findings')), False)
-
-    def test_command_name_alone_never_counts(self):
-        self.assertIs(names_viewer(turn('<command-name>/findings</command-name>')), False)
-
-    def test_command_name_with_its_args_does_not_count_the_name(self):
-        self.assertIs(names_viewer(turn('<command-name>/findings</command-name>\n<command-args>list</command-args>')), False)
-
-    def test_command_args_count_when_they_name_the_viewer(self):
-        prompt = '<command-message>findings</command-message>\n<command-args>open it in the finding viewer</command-args>'
-        self.assertIs(names_viewer(turn(prompt)), True)
-
-    def test_findings_command_inside_a_path_does_not_count(self):
-        self.assertIs(names_viewer(turn('see ~/.claude/commands/findings.md')), False)
+    def test_which_prompts_name_the_viewer(self):
+        args = '<command-message>findings</command-message>\n<command-args>open it in the finding viewer</command-args>'
+        cases = [  # (case, prompt, counts)
+            ('/findings', '/findings', True),
+            ('the plugin command', 'review PR 12, then /a-bit-human-review:findings', True),
+            ('the plugin command name alone', '<command-name>/a-bit-human-review:findings</command-name>', False),
+            ('the plugin skill inside a path', 'see ~/.claude/plugins/cache/x/a-bit-human-review:findings', False),
+            ('the command name alone', '<command-name>/findings</command-name>', False),
+            ('the command name with its args',
+             '<command-name>/findings</command-name>\n<command-args>list</command-args>', False),
+            ('command args that name the viewer', args, True),
+            ('the findings command inside a path', 'see ~/.claude/commands/findings.md', False),
+            ('the project name after a verb', 'run a-bit-human-review on it', False),
+            ('the project name in a task', 'fix the hook of a-bit-human-review', False),
+            ('findings-viewer', 'open the findings-viewer', True),
+            ('the script name', 'python3 finding_viewer.py', False),
+        ]
+        for case, prompt, counts in cases:
+            with self.subTest(case):
+                self.assertIs(names_viewer(turn(prompt)), counts)
 
     def test_handed_back_triage_is_not_a_request(self):
         self.assertIs(names_viewer(turn('open it in the finding viewer', handoff=True)), False)
 
-    def test_project_name_alone_does_not_count(self):
-        self.assertIs(names_viewer(turn('run a-bit-human-review on it')), False)
-        self.assertIs(names_viewer(turn('fix the hook of a-bit-human-review')), False)
-
-    def test_findings_dash_viewer_counts(self):
-        self.assertIs(names_viewer(turn('open the findings-viewer')), True)
-
-    def test_script_name_does_not_count(self):
-        self.assertIs(names_viewer(turn('python3 finding_viewer.py')), False)
-
     def test_explicit_trigger_counts_only_the_command_written_in_the_prompt(self):
-        self.assertIs(names_viewer(turn('review PR 12, then /findings'), 'explicit'), True)
-        self.assertIs(names_viewer(turn('review PR 12, then /a-bit-human-review:findings'), 'explicit'), True)
-        self.assertIs(names_viewer(turn('open it in the finding viewer'), 'explicit'), False)
-        self.assertIs(names_viewer(turn('<command-name>/findings</command-name>'), 'explicit'), False)
+        for prompt, counts in (('review PR 12, then /findings', True),
+                               ('review PR 12, then /a-bit-human-review:findings', True),
+                               ('open it in the finding viewer', False),
+                               ('<command-name>/findings</command-name>', False)):
+            with self.subTest(prompt):
+                self.assertIs(names_viewer(turn(prompt), 'explicit'), counts)
 
 
 class RanFindingsTest(unittest.TestCase):
-    def test_findings_skill_counts(self):
-        self.assertIs(ran_findings(turn('x', [skill('findings')])), True)
-
-    def test_plugin_qualified_findings_skill_counts(self):
-        self.assertIs(ran_findings(turn('x', [skill('a-bit-human-review:findings')])), True)
-
-    def test_slash_prefixed_findings_skill_counts(self):
-        self.assertIs(ran_findings(turn('x', [skill('/findings')])), True)
-
-    def test_other_skill_does_not_count(self):
-        self.assertIs(ran_findings(turn('x', [skill('code-review')])), False)
-
-    def test_viewer_open_subcommand_counts(self):
-        self.assertIs(ran_findings(turn('x', [bash('python3 ~/tools/abhr/finding_viewer.py open')])), True)
-
-    def test_viewer_hook_subcommand_does_not_count(self):
-        self.assertIs(ran_findings(turn('x', [bash('python3 finding_viewer.py hook')])), False)
-
-    def test_viewer_maintenance_subcommands_do_not_count(self):
-        for sub in ('doctor', 'install', 'uninstall', 'migrate'):
-            with self.subTest(sub=sub):
-                self.assertIs(ran_findings(turn('x', [bash(f'python3 ~/x/finding_viewer.py {sub}')])), False)
-
-    def test_viewer_without_subcommand_counts(self):
-        self.assertIs(ran_findings(turn('x', [bash('python3 finding_viewer.py')])), True)
-
-    def test_viewer_run_with_plain_python_counts(self):
-        self.assertIs(ran_findings(turn('x', [bash('python finding_viewer.py list')])), True)
-
-    def test_quoted_viewer_path_with_a_space_counts(self):
-        self.assertIs(ran_findings(turn('x', [bash("python3 '/a b/finding_viewer.py' list")])), True)
-
-    def test_quoted_viewer_path_with_a_maintenance_subcommand_does_not_count(self):
-        self.assertIs(ran_findings(turn('x', [bash("python3 '/ab/finding_viewer.py' doctor")])), False)
-
-    def test_reading_the_script_does_not_count(self):
-        self.assertIs(ran_findings(turn('x', [bash('cat finding_viewer.py')])), False)
+    def test_which_tool_calls_ran_findings(self):
+        cases = [  # (case, tool call, counts)
+            ('the findings skill', skill('findings'), True),
+            ('the plugin qualified skill', skill('a-bit-human-review:findings'), True),
+            ('the slash prefixed skill', skill('/findings'), True),
+            ('another skill', skill('code-review'), False),
+            ('the open subcommand', bash('python3 ~/tools/abhr/finding_viewer.py open'), True),
+            ('the hook subcommand', bash('python3 finding_viewer.py hook'), False),
+            ('doctor', bash('python3 ~/x/finding_viewer.py doctor'), False),
+            ('install', bash('python3 ~/x/finding_viewer.py install'), False),
+            ('uninstall', bash('python3 ~/x/finding_viewer.py uninstall'), False),
+            ('migrate', bash('python3 ~/x/finding_viewer.py migrate'), False),
+            ('no subcommand', bash('python3 finding_viewer.py'), True),
+            ('plain python', bash('python finding_viewer.py list'), True),
+            ('a quoted path with a space', bash("python3 '/a b/finding_viewer.py' list"), True),
+            ('a quoted path with doctor', bash("python3 '/ab/finding_viewer.py' doctor"), False),
+            ('reading the script', bash('cat finding_viewer.py'), False),
+        ]
+        for case, tool, counts in cases:
+            with self.subTest(case):
+                self.assertIs(ran_findings(turn('x', [tool])), counts)
 
 
 class HandedBackTest(unittest.TestCase):
-    def test_yes_after_a_handoff_is_handed_back(self):
-        turns = [turn('triage', handoff=True), turn('yes, post them')]
-        self.assertIs(handed_back(turns, 1), True)
-
-    def test_new_review_request_after_a_handoff_ends_it(self):
-        turns = [turn('triage', handoff=True), turn('please review PR #7 again'), turn('ok')]
-        self.assertIs(handed_back(turns, 2), False)
-
-    def test_plain_turns_are_not_handed_back(self):
-        self.assertIs(handed_back([turn('hello'), turn('ok')], 1), False)
+    def test_which_turns_are_handed_back(self):
+        cases = [  # (case, turns, index, handed back)
+            ('yes after a handoff', [turn('triage', handoff=True), turn('yes, post them')], 1, True),
+            ('a new review request after a handoff ends it',
+             [turn('triage', handoff=True), turn('please review PR #7 again'), turn('ok')], 2, False),
+            ('plain turns', [turn('hello'), turn('ok')], 1, False),
+        ]
+        for case, turns, index, expected in cases:
+            with self.subTest(case):
+                self.assertIs(handed_back(turns, index), expected)
 
 
 class FindPrTest(unittest.TestCase):
-    def test_pr_number_from_prompt_without_a_fetch(self):
-        self.assertEqual(find_pr([turn('Look at PR #77 please')], 0), (77, None, False))
-
-    def test_repo_and_fetch_from_a_gh_call(self):
-        self.assertEqual(find_pr([turn('Look at PR #77', [bash('gh pr view 77 --repo acme/billing')])], 0),
-                         (77, 'acme/billing', True))
-
-    def test_short_reference_gives_the_repo_and_number(self):
-        self.assertEqual(find_pr([turn('acme/billing#4242 builds on acme/billing#4100')], 0),
-                         (4242, 'acme/billing', False))
-
-    def test_no_pr_mentioned_gives_nothing(self):
-        self.assertEqual(find_pr([turn('nothing here')], 0), (None, None, False))
-
-    def test_pr_from_an_earlier_prompt_without_a_fetch(self):
-        self.assertEqual(find_pr([turn('Review PR #55'), turn('continue')], 1), (55, None, False))
-
-    def test_pr_from_an_earlier_prompt_fetched_by_an_api_call(self):
-        turns = [turn('Review PR #55', [bash('gh api repos/acme/billing/pulls/55')]), turn('continue')]
-        self.assertEqual(find_pr(turns, 1), (55, None, True))
-
-    def test_pr_url_in_the_answer_text_gives_the_repo(self):
-        self.assertEqual(find_pr([turn('x', texts=['See https://github.com/acme/billing/pull/9001'])], 0),
-                         (9001, 'acme/billing', False))
+    def test_the_pr_repo_and_fetch_of_a_turn(self):
+        api = bash('gh api repos/acme/billing/pulls/55')
+        cases = [  # (case, turns, index, (number, repo, fetched))
+            ('number in the prompt, no fetch', [turn('Look at PR #77 please')], 0, (77, None, False)),
+            ('repo and fetch from a gh call',
+             [turn('Look at PR #77', [bash('gh pr view 77 --repo acme/billing')])], 0, (77, 'acme/billing', True)),
+            ('a short reference', [turn('acme/billing#4242 builds on acme/billing#4100')], 0,
+             (4242, 'acme/billing', False)),
+            ('no PR mentioned', [turn('nothing here')], 0, (None, None, False)),
+            ('from an earlier prompt, no fetch', [turn('Review PR #55'), turn('continue')], 1, (55, None, False)),
+            ('from an earlier prompt, fetched by an api call', [turn('Review PR #55', [api]), turn('continue')], 1,
+             (55, None, True)),
+            ('a PR URL in the answer gives the repo',
+             [turn('x', texts=['See https://github.com/acme/billing/pull/9001'])], 0, (9001, 'acme/billing', False)),
+        ]
+        for case, turns, index, expected in cases:
+            with self.subTest(case):
+                self.assertEqual(find_pr(turns, index), expected)
 
 
 if __name__ == '__main__':

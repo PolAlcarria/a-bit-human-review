@@ -1,7 +1,6 @@
 import support  # noqa: F401  first: points the tool at a scratch environment before it is imported
 
 import json
-import subprocess
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -13,12 +12,7 @@ import render
 import reviews
 import rereview
 import store
-
-GIT = ['git', '-c', 'user.name=t', '-c', 'user.email=t@t']
-
-
-def git(repo, *args):
-    return subprocess.run([*GIT, '-C', str(repo), *args], capture_output=True, text=True, check=True).stdout
+from support import git
 
 
 def make_repo(name):
@@ -57,7 +51,7 @@ class BuildDiffPageTest(unittest.TestCase):
         self.assertEqual(self.out.name, 'page.html')
 
     def test_a_clean_branch_is_pinned_to_head(self):
-        head = git(self.repo, 'rev-parse', 'HEAD').strip()
+        head = git(self.repo, 'rev-parse', 'HEAD')
         self.assertEqual((self.data['ref'], self.data['blob_ref']), (head, head))
         self.assertTrue(self.data['ref_label'].startswith('commit '))
 

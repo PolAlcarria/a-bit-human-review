@@ -31,82 +31,48 @@ class ToFindingsTest(unittest.TestCase):
              'recurring': False, 'meta': {}},
         ])
 
-    def test_empty_list_gives_no_findings(self):
-        self.assertEqual(extract.to_findings([]), [])
+    def test_each_field_of_a_converted_item(self):
+        def located(**location):
+            return [{'id': 'A1', 'title': 't', 'locations': [location]}]
 
-    def test_duplicate_id_is_dropped_to_none(self):
-        items = [{'id': 'C1', 'severity': 'critical', 'title': 'a'}, {'id': 'C1', 'severity': 'critical', 'title': 'b'}]
-        self.assertEqual([f['id'] for f in extract.to_findings(items)], ['C1', None])
+        def titled(fid, **fields):
+            return {'id': fid, 'title': 't', **fields}
 
-    def test_digits_id_gets_the_letter_of_its_severity(self):
-        items = [{'id': '3', 'severity': 'critical', 'title': 'a'},
-                 {'id': '4', 'severity': 'suggestion', 'title': 'b'},
-                 {'id': '5', 'severity': 'question', 'title': 'c'}]
-        self.assertEqual([f['id'] for f in extract.to_findings(items)], ['C3', 'S4', 'Q5'])
-
-    def test_digits_id_with_unknown_severity_gets_f(self):
-        items = [{'id': '9', 'severity': 'bogus', 'title': 'a'}]
-        self.assertEqual([f['id'] for f in extract.to_findings(items)], ['F9'])
-
-    def test_id_keeps_only_word_dot_and_dash_characters(self):
-        items = [{'id': 'X<1>!', 'title': 'a'}, {'id': 'R-2.x/y', 'title': 'b'}]
-        self.assertEqual([f['id'] for f in extract.to_findings(items)], ['X1', 'R-2.xy'])
-
-    def test_id_is_cut_to_12_characters(self):
-        items = [{'id': 'ABCDEFGHIJKLMNOP', 'title': 'a'}]
-        self.assertEqual([f['id'] for f in extract.to_findings(items)], ['ABCDEFGHIJKL'])
-
-    def test_unknown_severity_becomes_finding(self):
-        items = [{'id': 'Z1', 'severity': 'bogus', 'title': 'a'}]
-        self.assertEqual([f['severity'] for f in extract.to_findings(items)], ['finding'])
-
-    def test_end_is_clamped_to_400_lines_after_start_but_raw_keeps_the_end(self):
-        items = [{'id': 'A1', 'title': 't', 'locations': [{'path': 'src/app/a.py', 'start': 1, 'end': 900}]}]
-        self.assertEqual(extract.to_findings(items)[0]['anchors'],
-                         [anchor('src/app/a.py:1-900', 'src/app/a.py', 1, 401)])
-
-    def test_end_below_start_becomes_start(self):
-        items = [{'id': 'A1', 'title': 't', 'locations': [{'path': 'p.py', 'start': 50, 'end': 49}]}]
-        self.assertEqual(extract.to_findings(items)[0]['anchors'], [anchor('p.py:50', 'p.py', 50, 50)])
-
-    def test_location_without_path_is_skipped(self):
-        items = [{'id': 'A1', 'title': 't', 'locations': [{'path': '', 'start': 3}]}]
-        self.assertEqual(extract.to_findings(items)[0]['anchors'], [])
-
-    def test_location_at_line_zero_is_skipped(self):
-        items = [{'id': 'A1', 'title': 't', 'locations': [{'path': 'src/app/x.py', 'start': 0}]}]
-        self.assertEqual(extract.to_findings(items)[0]['anchors'], [])
+        looked_up = {'line': 'looked up by Claude'}
+        cases = [  # (case, items, field, its value in each finding)
+            ('an empty list', [], 'title', []),
+            ('a duplicate id is dropped to None', [titled('C1'), titled('C1')], 'id', ['C1', None]),
+            ('a digits id gets the letter of its severity',
+             [titled('3', severity='critical'), titled('4', severity='suggestion'), titled('5', severity='question')],
+             'id', ['C3', 'S4', 'Q5']),
+            ('a digits id of unknown severity gets F', [titled('9', severity='bogus')], 'id', ['F9']),
+            ('an id keeps only word, dot and dash', [titled('X<1>!'), titled('R-2.x/y')], 'id', ['X1', 'R-2.xy']),
+            ('an id is cut to 12 characters', [titled('ABCDEFGHIJKLMNOP')], 'id', ['ABCDEFGHIJKL']),
+            ('an unknown severity becomes finding', [titled('Z1', severity='bogus')], 'severity', ['finding']),
+            ('the end is clamped to 400 lines after the start, raw keeps it',
+             located(path='src/app/a.py', start=1, end=900), 'anchors',
+             [[anchor('src/app/a.py:1-900', 'src/app/a.py', 1, 401)]]),
+            ('an end below the start becomes the start', located(path='p.py', start=50, end=49), 'anchors',
+             [[anchor('p.py:50', 'p.py', 50, 50)]]),
+            ('a location without path is skipped', located(path='', start=3), 'anchors', [[]]),
+            ('a location at line zero is skipped', located(path='src/app/x.py', start=0), 'anchors', [[]]),
+            ('a looked up location sets meta', located(path='p.py', start=4, looked_up=True), 'meta', [looked_up]),
+            ('a location not looked up leaves meta empty', located(path='p.py', start=4), 'meta', [{}]),
+            ('a blank title is skipped', [{'title': '   '}], 'title', []),
+            ('a title is stripped and cut to 200 characters', [{'id': 'A1', 'title': ' ' + 'x' * 250 + ' '}],
+             'title', ['x' * 200]),
+            ('entries that are not objects are skipped', ['not a dict', 5, None], 'title', []),
+            ('a body is stripped and defaults to empty', [titled('A1', body=' b '), titled('A2')], 'body', ['b', '']),
+            ('recurring is a boolean', [titled('A1', recurring=1), titled('A2')], 'recurring', [True, False]),
+        ]
+        for case, items, field, expected in cases:
+            with self.subTest(case):
+                self.assertEqual([f[field] for f in extract.to_findings(items)], expected)
 
     def test_more_than_eight_locations_keeps_the_first_eight(self):
         locations = [{'path': 'src/app/a.py', 'start': n} for n in range(1, 11)]
         anchors = extract.to_findings([{'id': 'A1', 'title': 't', 'locations': locations}])[0]['anchors']
         self.assertEqual([a['start'] for a in anchors], [1, 2, 3, 4, 5, 6, 7, 8])
-
-    def test_looked_up_location_sets_meta(self):
-        items = [{'id': 'A1', 'title': 't', 'locations': [{'path': 'p.py', 'start': 4, 'looked_up': True}]}]
-        self.assertEqual(extract.to_findings(items)[0]['meta'], {'line': 'looked up by Claude'})
-
-    def test_location_not_looked_up_leaves_meta_empty(self):
-        items = [{'id': 'A1', 'title': 't', 'locations': [{'path': 'p.py', 'start': 4}]}]
-        self.assertEqual(extract.to_findings(items)[0]['meta'], {})
-
-    def test_blank_title_is_skipped(self):
-        self.assertEqual(extract.to_findings([{'title': '   '}]), [])
-
-    def test_title_is_stripped_and_cut_to_200_characters(self):
-        items = [{'id': 'A1', 'title': ' ' + 'x' * 250 + ' '}]
-        self.assertEqual(extract.to_findings(items)[0]['title'], 'x' * 200)
-
-    def test_non_object_entries_are_skipped(self):
-        self.assertEqual(extract.to_findings(['not a dict', 5, None]), [])
-
-    def test_body_is_stripped_and_defaults_to_empty(self):
-        items = [{'id': 'A1', 'title': 't', 'body': ' b '}, {'id': 'A2', 'title': 't'}]
-        self.assertEqual([f['body'] for f in extract.to_findings(items)], ['b', ''])
-
-    def test_recurring_is_a_boolean(self):
-        items = [{'id': 'A1', 'title': 't', 'recurring': 1}, {'id': 'A2', 'title': 't'}]
-        self.assertEqual([f['recurring'] for f in extract.to_findings(items)], [True, False])
 
 
 class AskTest(unittest.TestCase):

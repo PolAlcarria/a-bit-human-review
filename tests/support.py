@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import atexit
 import contextlib
+import io
 import json
 import os
 import shutil
@@ -86,6 +87,25 @@ os.environ['PATH'] = str(STUBS) + os.pathsep + os.environ.get('PATH', '')
 os.environ['GIT_CEILING_DIRECTORIES'] = str(SCRATCH)  # git never finds a repository above the scratch folder
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+
+
+def git(cwd, *args: str) -> str:
+    """Run git in ``cwd`` as a fixed author; returns what it printed, stripped. AssertionError when git fails."""
+    env = {**os.environ, 'GIT_AUTHOR_NAME': 't', 'GIT_AUTHOR_EMAIL': 't@t', 'GIT_COMMITTER_NAME': 't',
+           'GIT_COMMITTER_EMAIL': 't@t'}
+    r = subprocess.run(['git', '-C', str(cwd), '-c', 'commit.gpgsign=false', *args], capture_output=True,
+                       encoding='utf-8', env=env)
+    if r.returncode:
+        raise AssertionError(f'git {" ".join(args)} failed: {r.stderr}')
+    return r.stdout.strip()
+
+
+def printed(func, *args):
+    """Run ``func(*args)``; returns (its result, what it printed)."""
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        result = func(*args)
+    return result, out.getvalue()
 
 
 def fixture_text(name: str) -> str:

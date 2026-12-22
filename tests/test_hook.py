@@ -86,6 +86,12 @@ def run_hook(path, session):
     return (json.loads(text_out)['systemMessage'] if text_out else None), launch
 
 
+def hook_on(tag, lines, **env_values):
+    """Runs the Stop hook for session sess-``tag`` on a transcript of ``lines``, with these environment variables."""
+    with support.env(**env_values):
+        return run_hook(write_jsonl(f'{tag}.jsonl', lines), f'sess-{tag}')
+
+
 class TriggerTest(unittest.TestCase):
     """The trigger setting: explicit (the default) opens only on /findings in the prompt, mention on the viewer's name,
     off never."""
@@ -93,34 +99,25 @@ class TriggerTest(unittest.TestCase):
             assistant(text('Two findings, reported above.'))]
 
     def test_mention_opens_on_the_name(self):
-        with support.env(FINDING_VIEWER_TRIGGER='mention'):
-            _, launch = run_hook(write_jsonl('trig_a.jsonl', self.TURN), 'sess-trig-a')
+        _, launch = hook_on('trig-a', self.TURN, FINDING_VIEWER_TRIGGER='mention')
         self.assertEqual(launch.call_count, 1)
 
     def test_the_default_is_explicit(self):
         self.assertEqual(hook.config.get('trigger'), 'explicit')
 
-    def test_explicit_says_how_to_open_a_review_named_in_prose(self):
-        with support.env(FINDING_VIEWER_TRIGGER='explicit'):
-            message, launch = run_hook(write_jsonl('trig_e.jsonl', self.TURN), 'sess-trig-e')
+    def test_explicit_ignores_the_name_and_says_how_to_open_the_review(self):
+        message, launch = hook_on('trig-e', self.TURN, FINDING_VIEWER_TRIGGER='explicit')
         self.assertEqual(launch.call_count, 0)
         self.assertIn('Run /findings to open this review', message or '')
 
-    def test_explicit_ignores_the_name(self):
-        with support.env(FINDING_VIEWER_TRIGGER='explicit'):
-            _, launch = run_hook(write_jsonl('trig_b.jsonl', self.TURN), 'sess-trig-b')
-        self.assertEqual(launch.call_count, 0)
-
     def test_explicit_opens_on_the_command_in_the_prompt(self):
         turn = [user('Review my branch, then /findings')] + self.TURN[1:]
-        with support.env(FINDING_VIEWER_TRIGGER='explicit'):
-            _, launch = run_hook(write_jsonl('trig_c.jsonl', turn), 'sess-trig-c')
+        _, launch = hook_on('trig-c', turn, FINDING_VIEWER_TRIGGER='explicit')
         self.assertEqual(launch.call_count, 1)
 
     def test_off_never_opens(self):
         turn = [user('Review my branch, then /findings')] + self.TURN[1:]
-        with support.env(FINDING_VIEWER_TRIGGER='off'):
-            message, launch = run_hook(write_jsonl('trig_d.jsonl', turn), 'sess-trig-d')
+        message, launch = hook_on('trig-d', turn, FINDING_VIEWER_TRIGGER='off')
         self.assertEqual((message, launch.call_count), (None, 0))
 
 
@@ -131,36 +128,27 @@ class ExtractConfirmTest(unittest.TestCase):
                            'shows 0.30000000000000004 on the invoice. ' + 'More detail on why it matters. ' * 20))]
 
     def test_on_the_hook_starts_no_claude_and_says_to_run_findings(self):
-        with support.env(FINDING_VIEWER_EXTRACT='1', FINDING_VIEWER_EXTRACT_CONFIRM='1'):
-            message, launch = run_hook(write_jsonl('conf_a.jsonl', self.TURN), 'sess-conf-a')
+        message, launch = hook_on('conf-a', self.TURN, FINDING_VIEWER_EXTRACT='1', FINDING_VIEWER_EXTRACT_CONFIRM='1')
         self.assertEqual(launch.call_count, 0)
         self.assertIn('Run /findings to open it', message or '')
 
     def test_off_the_hook_starts_the_reading(self):
-        with support.env(FINDING_VIEWER_EXTRACT='1'):
-            message, launch = run_hook(write_jsonl('conf_b.jsonl', self.TURN), 'sess-conf-b')
+        message, launch = hook_on('conf-b', self.TURN, FINDING_VIEWER_EXTRACT='1')
         self.assertEqual(launch.call_count, 1)
         self.assertIn('Claude is reading the review', message or '')
 
     def test_a_review_that_needs_no_claude_opens_either_way(self):
         turn = [self.TURN[0], assistant(REPORT), tool_result('toolu_rf1', 'ok'), assistant(text('Two findings.'))]
-        with support.env(FINDING_VIEWER_EXTRACT='1', FINDING_VIEWER_EXTRACT_CONFIRM='1'):
-            _, launch = run_hook(write_jsonl('conf_c.jsonl', turn), 'sess-conf-c')
+        _, launch = hook_on('conf-c', turn, FINDING_VIEWER_EXTRACT='1', FINDING_VIEWER_EXTRACT_CONFIRM='1')
         self.assertEqual(launch.call_count, 1)
 
 
 class BackgroundReviewHookTest(unittest.TestCase):
     def test_launch_then_notification_opens_one_page_with_the_findings(self):
-        message, launch = run_hook(write_jsonl('bg_a.jsonl', LAUNCH + NOTIFIED), 'sess-bg-a')
+        message, launch = hook_on('bg-a', LAUNCH + NOTIFIED)
         spec = launch.call_args[0][0]
         self.assertIn('2 findings to triage', message or '')
         self.assertEqual((launch.call_count, spec['source'], len(spec['findings'])), (1, 'tool', 2))
-
-    def test_background_review_whose_launch_prompt_does_not_name_the_viewer_opens_nothing(self):
-        earlier = [user('open the last review in the finding viewer'), assistant(text('Nothing to open yet.'))]
-        launch = [user('Review my branch with /code-review')] + LAUNCH[1:]
-        message, render = run_hook(write_jsonl('bg_b.jsonl', earlier + launch + NOTIFIED), 'sess-bg-b')
-        self.assertEqual((message, render.call_count), (None, 0))
 
     def test_the_same_notification_twice_opens_one_page(self):
         path = write_jsonl('bg_c.jsonl', LAUNCH + NOTIFIED)
@@ -169,49 +157,39 @@ class BackgroundReviewHookTest(unittest.TestCase):
         second_message, second = run_hook(path, 'sess-bg-c')
         self.assertEqual((first.call_count, second.call_count, second_message), (1, 0, None))
 
-    def test_launch_alone_says_the_page_opens_when_the_review_reports_back(self):
-        message, render = run_hook(write_jsonl('bg_d.jsonl', LAUNCH), 'sess-bg-d')
-        self.assertEqual((message, render.call_count),
-                         ('Finding viewer: the review runs in the background; its page opens when it reports back.', 0))
+    def test_turns_that_open_no_page(self):
+        earlier = [user('open the last review in the finding viewer'), assistant(text('Nothing to open yet.'))]
+        unnamed = [user('Review my branch with /code-review')] + LAUNCH[1:]
+        agent = assistant(tool_use('toolu_ag1', 'Agent', prompt='check the diff', run_in_background=True))
+        reader = assistant(tool_use('toolu_ag1', 'Agent', prompt='read the store', run_in_background=True))
+        launched = tool_result('toolu_ag1', 'Async agent launched successfully. You will be notified when it is done.')
+        handed_back = [user('Finding-viewer triage for "x" (PR #7): 1 to post. open it in the finding viewer'), agent,
+                       launched, notification('toolu_ag1'), assistant(REPORT), tool_result('toolu_rf1', 'ok'),
+                       assistant(text('Two findings, reported above.'))]
+        question = [user('explore how state is stored and open the finding viewer'), reader, launched,
+                    assistant(text('The agent reads the store in the background.'))]
+        cases = [  # (case, session tag, transcript, what the hook says)
+            ('a background review whose launch prompt does not name the viewer', 'bg-b', earlier + unnamed + NOTIFIED,
+             None),
+            ('a launch alone says the page opens later', 'bg-d', LAUNCH,
+             'Finding viewer: the review runs in the background; its page opens when it reports back.'),
+            ('a reply without a review', 'bg-i',
+             LAUNCH + [notification('toolu_bg1'), assistant(text('Nothing to report.'))], None),
+            ('a background agent in a handed back turn', 'bg-ii', handed_back, None),
+            ('a background agent for a question', 'bg-vi', question,
+             'Finding viewer: no code review in this turn to open. /findings opens the latest one in this session.'),
+        ]
+        for case, tag, lines, says in cases:
+            with self.subTest(case):
+                message, render = hook_on(tag, lines)
+                self.assertEqual((message, render.call_count), (says, 0))
 
     def test_plain_turn_naming_the_viewer_without_a_review_still_says_so(self):
-        path = write_jsonl('plain_e.jsonl', [user('open it in the finding viewer'),
-                                             assistant(text('There is no review here.'))])
-        message, render = run_hook(path, 'sess-plain-e')
+        message, render = hook_on('plain-e', [user('open it in the finding viewer'),
+                                              assistant(text('There is no review here.'))])
         self.assertIsNotNone(message)
         self.assertTrue(message.startswith('Finding viewer: no code review in this turn to open.'))
         render.assert_not_called()
-
-    def test_background_launch_then_a_reply_without_a_review_prints_nothing(self):
-        path = write_jsonl('bg_i.jsonl', LAUNCH + [notification('toolu_bg1'), assistant(text('Nothing to report.'))])
-        message, render = run_hook(path, 'sess-bg-i')
-        self.assertEqual((message, render.call_count), (None, 0))
-
-    def test_background_agent_in_a_handed_back_turn_opens_nothing(self):
-        handoff = user('Finding-viewer triage for "x" (PR #7): 1 to post. open it in the finding viewer')
-        path = write_jsonl('bg_ii.jsonl', [
-            handoff,
-            assistant(tool_use('toolu_ag1', 'Agent', prompt='check the diff', run_in_background=True)),
-            tool_result('toolu_ag1', 'Async agent launched successfully. You will be notified when it is done.'),
-            notification('toolu_ag1'),
-            assistant(REPORT),
-            tool_result('toolu_rf1', 'ok'),
-            assistant(text('Two findings, reported above.')),
-        ])
-        message, render = run_hook(path, 'sess-bg-ii')
-        self.assertEqual((message, render.call_count), (None, 0))
-
-    def test_background_agent_for_a_question_says_no_review_is_in_the_turn(self):
-        path = write_jsonl('bg_vi.jsonl', [
-            user('explore how state is stored and open the finding viewer'),
-            assistant(tool_use('toolu_ag1', 'Agent', prompt='read the store', run_in_background=True)),
-            tool_result('toolu_ag1', 'Async agent launched successfully. You will be notified when it is done.'),
-            assistant(text('The agent reads the store in the background.')),
-        ])
-        message, render = run_hook(path, 'sess-bg-vi')
-        self.assertEqual(
-            (message, render.call_count),
-            ('Finding viewer: no code review in this turn to open. /findings opens the latest one in this session.', 0))
 
 
 class FindingsCommandTest(unittest.TestCase):
@@ -233,18 +211,16 @@ class AutoOpenTest(unittest.TestCase):
     """auto_open off: the hook still builds the page but marks it not to open and says so; /findings always opens."""
 
     def test_hook_marks_the_page_to_open_by_default(self):
-        _, launch = run_hook(write_jsonl('ao_a.jsonl', LAUNCH + NOTIFIED), 'sess-ao-a')
+        _, launch = hook_on('ao-a', LAUNCH + NOTIFIED)
         self.assertIs(launch.call_args[0][0]['open'], True)
 
     def test_auto_open_off_builds_the_page_but_marks_it_not_to_open(self):
-        with support.env(FINDING_VIEWER_AUTO_OPEN='0'):
-            message, launch = run_hook(write_jsonl('ao_b.jsonl', LAUNCH + NOTIFIED), 'sess-ao-b')
+        message, launch = hook_on('ao-b', LAUNCH + NOTIFIED, FINDING_VIEWER_AUTO_OPEN='0')
         self.assertEqual((launch.call_count, launch.call_args[0][0]['open']), (1, False))
         self.assertIn('2 findings to triage', message or '')
 
     def test_auto_open_off_launch_alone_says_the_page_is_ready_when_the_review_reports_back(self):
-        with support.env(FINDING_VIEWER_AUTO_OPEN='0'):
-            message, render = run_hook(write_jsonl('ao_c.jsonl', LAUNCH), 'sess-ao-c')
+        message, render = hook_on('ao-c', LAUNCH, FINDING_VIEWER_AUTO_OPEN='0')
         self.assertEqual(
             (message, render.call_count),
             ('Finding viewer: the review runs in the background; its page is ready when it reports back.', 0))
@@ -281,16 +257,15 @@ class AutoOpenTest(unittest.TestCase):
         chat = [user('Review my branch and open it in the finding viewer'),
                 assistant(text('## Critical\n- Rounding bug at src/app/billing.py:42'))]
         for value, word, tag in ((None, 'opens', 'on'), ('0', 'is ready', 'off')):
-            with self.subTest(auto_open=value), support.env(FINDING_VIEWER_AUTO_OPEN=value):
-                message, launch = run_hook(write_jsonl(f'ao_e_{tag}.jsonl', chat), f'sess-ao-e-{tag}')
+            with self.subTest(auto_open=value):
+                message, launch = hook_on(f'ao-e-{tag}', chat, FINDING_VIEWER_AUTO_OPEN=value)
                 self.assertEqual(message, f'Finding viewer: Claude is reading the review; the page {word} in about '
                                           f'a minute → {hook.triage.page_url(launch.return_value)}')
 
     def test_the_old_off_command_points_at_auto_open(self):
-        out = io.StringIO()
-        with contextlib.redirect_stdout(out):
-            self.assertEqual(finding_viewer.main(['finding_viewer.py', 'off']), 0)
-        self.assertEqual(out.getvalue().strip(), 'The on and off commands are gone: write /findings in your prompt, '
+        code, out = support.printed(finding_viewer.main, ['finding_viewer.py', 'off'])
+        self.assertEqual(code, 0)
+        self.assertEqual(out.strip(), 'The on and off commands are gone: write /findings in your prompt, '
                          'or run it; "trigger": "off" in config.json keeps the Stop hook from opening pages, and '
                          '"auto_open": false keeps it from opening the browser.')
 

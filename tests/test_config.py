@@ -2,7 +2,6 @@
 config keys replace: the report glob, deleting forks, and the default base branch."""
 import support  # noqa: F401  first: points the tool at a scratch environment before it is imported
 
-import json
 import os
 import socket
 import subprocess
@@ -41,127 +40,70 @@ class ConfigLoadTest(unittest.TestCase):
         self.assertEqual(set(sources.values()), {'default'})
         self.assertEqual(problems, [])
 
-    def test_file_value_overrides_the_default(self):
-        path = write_config('{"port": 5555}')
-        values, sources, _ = config.load(path, {})
-        self.assertEqual(values['port'], 5555)
-        self.assertEqual(sources['port'], str(path))
+    def test_a_good_setting(self):
+        five, both = '{"port": 5555}', '{"extract": {"enabled": false, "model": "haiku"}}'
+        explicit, dirs = '{"trigger": "explicit"}', {'FINDING_VIEWER_REPO_DIRS': '/a' + os.pathsep + '/b'}
+        # (case, config.json or None for no file, variables, key, value, source: 'file' is the config.json)
+        cases = [
+            ('the file overrides the default', five, {}, 'port', 5555, 'file'),
+            ('the variable overrides the file', five, {'FINDING_VIEWER_PORT': '1234'}, 'port', 1234,
+             'FINDING_VIEWER_PORT'),
+            ('an empty variable does not override', five, {'FINDING_VIEWER_PORT': ''}, 'port', 5555, 'file'),
+            ('a nested key', both, {}, 'extract.enabled', False, 'file'),
+            ('another nested key', both, {}, 'extract.model', 'haiku', 'file'),
+            ('extract 0', None, {'FINDING_VIEWER_EXTRACT': '0'}, 'extract.enabled', False, 'FINDING_VIEWER_EXTRACT'),
+            ('extract 1', None, {'FINDING_VIEWER_EXTRACT': '1'}, 'extract.enabled', True, 'FINDING_VIEWER_EXTRACT'),
+            ('extract false', None, {'FINDING_VIEWER_EXTRACT': 'false'}, 'extract.enabled', False,
+             'FINDING_VIEWER_EXTRACT'),
+            ('repo_dirs splits on the path separator', None, dirs, 'repo_dirs', ['/a', '/b'],
+             'FINDING_VIEWER_REPO_DIRS'),
+            ('repo_dirs defaults to no folders', None, {}, 'repo_dirs', [], 'default'),
+            ('repo_dirs from the file', '{"repo_dirs": ["~/Repos"]}', {}, 'repo_dirs', ['~/Repos'], 'file'),
+            ('delete_forks 0', None, {'FINDING_VIEWER_DELETE_FORKS': '0'}, 'delete_forks', False,
+             'FINDING_VIEWER_DELETE_FORKS'),
+            ('delete_forks no', None, {'FINDING_VIEWER_DELETE_FORKS': 'no'}, 'delete_forks', False,
+             'FINDING_VIEWER_DELETE_FORKS'),
+            ('delete_forks 1', None, {'FINDING_VIEWER_DELETE_FORKS': '1'}, 'delete_forks', True,
+             'FINDING_VIEWER_DELETE_FORKS'),
+            ('auto_open 0', None, {'FINDING_VIEWER_AUTO_OPEN': '0'}, 'auto_open', False, 'FINDING_VIEWER_AUTO_OPEN'),
+            ('auto_open no', None, {'FINDING_VIEWER_AUTO_OPEN': 'no'}, 'auto_open', False, 'FINDING_VIEWER_AUTO_OPEN'),
+            ('auto_open 1', None, {'FINDING_VIEWER_AUTO_OPEN': '1'}, 'auto_open', True, 'FINDING_VIEWER_AUTO_OPEN'),
+            ('auto_open from the file', '{"auto_open": false}', {}, 'auto_open', False, 'file'),
+            ('trigger defaults to explicit', None, {}, 'trigger', 'explicit', 'default'),
+            ('trigger from the file', explicit, {}, 'trigger', 'explicit', 'file'),
+            ('the trigger variable wins and is normalised', explicit, {'FINDING_VIEWER_TRIGGER': ' OFF '}, 'trigger',
+             'off', 'FINDING_VIEWER_TRIGGER'),
+        ]
+        for case, text, variables, key, value, source in cases:
+            with self.subTest(case):
+                path = missing_config() if text is None else write_config(text)
+                values, sources, problems = config.load(path, variables)
+                self.assertEqual((type(values[key]), values[key]), (type(value), value))
+                self.assertEqual((sources[key], problems), (str(path) if source == 'file' else source, []))
 
-    def test_variable_overrides_the_file(self):
-        path = write_config('{"port": 5555}')
-        values, sources, _ = config.load(path, {'FINDING_VIEWER_PORT': '1234'})
-        self.assertEqual(values['port'], 1234)
-        self.assertEqual(sources['port'], 'FINDING_VIEWER_PORT')
-
-    def test_empty_variable_does_not_override(self):
-        path = write_config('{"port": 5555}')
-        values, _, _ = config.load(path, {'FINDING_VIEWER_PORT': ''})
-        self.assertEqual(values['port'], 5555)
-
-    def test_nested_keys_are_read(self):
-        path = write_config('{"extract": {"enabled": false, "model": "haiku"}}')
-        values, _, problems = config.load(path, {})
-        self.assertIs(values['extract.enabled'], False)
-        self.assertEqual(values['extract.model'], 'haiku')
-        self.assertEqual(problems, [])
-
-    def test_extract_variable_zero_turns_extraction_off(self):
-        values, _, _ = config.load(missing_config(), {'FINDING_VIEWER_EXTRACT': '0'})
-        self.assertIs(values['extract.enabled'], False)
-
-    def test_extract_variable_one_turns_extraction_on(self):
-        values, _, _ = config.load(missing_config(), {'FINDING_VIEWER_EXTRACT': '1'})
-        self.assertIs(values['extract.enabled'], True)
-
-    def test_repo_dirs_variable_splits_on_the_path_separator(self):
-        values, _, _ = config.load(missing_config(), {'FINDING_VIEWER_REPO_DIRS': '/a' + os.pathsep + '/b'})
-        self.assertEqual(values['repo_dirs'], ['/a', '/b'])
-
-    def test_repo_dirs_defaults_to_no_folders(self):
-        values, sources, _ = config.load(missing_config(), {})
-        self.assertEqual((values['repo_dirs'], sources['repo_dirs']), ([], 'default'))
-
-    def test_repo_dirs_from_the_file(self):
-        path = write_config(json.dumps({'repo_dirs': ['~/Repos']}))
-        values, sources, problems = config.load(path, {})
-        self.assertEqual((values['repo_dirs'], problems), (['~/Repos'], []))
-        self.assertEqual(sources['repo_dirs'], str(path))
-
-    def test_invalid_json_gives_the_defaults_and_one_problem(self):
-        values, _, problems = config.load(write_config('{"port": '), {})
-        self.assertEqual(values, config.DEFAULTS)
-        self.assertEqual(len(problems), 1)
-
-    def test_wrong_type_and_unknown_key_are_one_problem_each(self):
-        values, _, problems = config.load(write_config('{"port": "x", "nope": 1}'), {})
-        self.assertEqual(values['port'], config.DEFAULTS['port'])
-        self.assertEqual(len(problems), 2)
-
-    def test_bad_port_variable_is_one_problem_naming_the_variable(self):
-        values, _, problems = config.load(missing_config(), {'FINDING_VIEWER_PORT': 'abc'})
-        self.assertEqual(values['port'], config.DEFAULTS['port'])
-        self.assertEqual(len(problems), 1)
-        self.assertIn('FINDING_VIEWER_PORT', problems[0])
-
-    def test_report_glob_from_the_file_must_be_relative(self):
-        for glob in ('/x/*.md', '~/x'):
-            with self.subTest(glob=glob):
-                values, _, problems = config.load(write_config(json.dumps({'report_glob': glob})), {})
-                self.assertEqual(values['report_glob'], config.DEFAULTS['report_glob'])
-                self.assertEqual(len(problems), 1)
-
-    def test_extract_variable_false_turns_extraction_off(self):
-        values, _, _ = config.load(missing_config(), {'FINDING_VIEWER_EXTRACT': 'false'})
-        self.assertIs(values['extract.enabled'], False)
-
-    def test_port_zero_and_65536_are_rejected(self):
-        for port in (0, 65536):
-            with self.subTest(port=port):
-                values, _, problems = config.load(write_config(json.dumps({'port': port})), {})
-                self.assertEqual(values['port'], config.DEFAULTS['port'])
-                self.assertEqual(len(problems), 1)
-
-    def test_json_array_gives_the_defaults_and_one_problem(self):
-        values, _, problems = config.load(write_config('[1, 2]'), {})
-        self.assertEqual(values, config.DEFAULTS)
-        self.assertEqual(len(problems), 1)
-
-    def test_file_nested_100000_levels_deep_gives_the_defaults_and_one_problem(self):
-        values, _, problems = config.load(write_config('[' * 100000), {})
-        self.assertEqual(values, config.DEFAULTS)
-        self.assertEqual(len(problems), 1)
-
-    def test_delete_forks_variable_zero_and_no_turn_it_off(self):
-        for text in ('0', 'no'):
-            with self.subTest(text=text):
-                values, _, _ = config.load(missing_config(), {'FINDING_VIEWER_DELETE_FORKS': text})
-                self.assertIs(values['delete_forks'], False)
-
-    def test_delete_forks_variable_one_turns_it_on(self):
-        values, _, _ = config.load(missing_config(), {'FINDING_VIEWER_DELETE_FORKS': '1'})
-        self.assertIs(values['delete_forks'], True)
-
-    def test_auto_open_variable_zero_and_no_turn_it_off(self):
-        for text in ('0', 'no'):
-            with self.subTest(text=text):
-                values, _, _ = config.load(missing_config(), {'FINDING_VIEWER_AUTO_OPEN': text})
-                self.assertIs(values['auto_open'], False)
-
-    def test_auto_open_variable_one_turns_it_on(self):
-        values, _, _ = config.load(missing_config(), {'FINDING_VIEWER_AUTO_OPEN': '1'})
-        self.assertIs(values['auto_open'], True)
-
-    def test_auto_open_from_the_file(self):
-        path = write_config('{"auto_open": false}')
-        values, sources, problems = config.load(path, {})
-        self.assertIs(values['auto_open'], False)
-        self.assertEqual((sources['auto_open'], problems), (str(path), []))
-
-    def test_auto_open_of_the_wrong_type_is_one_problem(self):
-        values, _, problems = config.load(write_config('{"auto_open": "yes"}'), {})
-        self.assertIs(values['auto_open'], True)
-        self.assertEqual(len(problems), 1)
-        self.assertIn('auto_open', problems[0])
+    def test_a_bad_setting_keeps_the_defaults_and_is_reported(self):
+        choices = 'expected one of explicit, mention, off'
+        # (case, config.json or None for no file, variables, number of problems, what each one says)
+        cases = [
+            ('invalid JSON', '{"port": ', {}, 1, ''),
+            ('a wrong type and an unknown key', '{"port": "x", "nope": 1}', {}, 2, ''),
+            ('a bad port variable is named', None, {'FINDING_VIEWER_PORT': 'abc'}, 1, 'FINDING_VIEWER_PORT'),
+            ('an absolute report_glob', '{"report_glob": "/x/*.md"}', {}, 1, ''),
+            ('a report_glob under ~', '{"report_glob": "~/x"}', {}, 1, ''),
+            ('port 0', '{"port": 0}', {}, 1, ''),
+            ('port 65536', '{"port": 65536}', {}, 1, ''),
+            ('a JSON array', '[1, 2]', {}, 1, ''),
+            ('a file nested 100000 levels deep', '[' * 100000, {}, 1, ''),
+            ('auto_open of the wrong type', '{"auto_open": "yes"}', {}, 1, 'auto_open'),
+            ('a trigger outside the choices', '{"trigger": "always"}', {'FINDING_VIEWER_TRIGGER': 'never'}, 2, choices),
+        ]
+        for case, text, variables, count, says in cases:
+            with self.subTest(case):
+                values, _, problems = config.load(missing_config() if text is None else write_config(text), variables)
+                self.assertEqual(values, config.DEFAULTS)
+                self.assertEqual(len(problems), count, problems)
+                for problem in problems:
+                    self.assertIn(says, problem)
 
     def test_rereview_limits_take_numbers_in_their_range(self):
         values, _, problems = config.load(write_config('{"rereview": {"max_turns": 30, "max_budget_usd": 2}}'), {})
@@ -171,22 +113,6 @@ class ConfigLoadTest(unittest.TestCase):
         self.assertEqual((values['rereview.max_turns'], values['rereview.max_budget_usd']), (80, 0.0))
         self.assertEqual(len(problems), 3)
         self.assertIn('expected a whole number from 0 to 1000', problems[0])
-
-    def test_trigger_defaults_to_explicit(self):
-        values, _, _ = config.load(missing_config(), {})
-        self.assertEqual(values['trigger'], 'explicit')
-
-    def test_trigger_from_the_file_and_the_variable(self):
-        values, _, problems = config.load(write_config('{"trigger": "explicit"}'), {})
-        self.assertEqual((values['trigger'], problems), ('explicit', []))
-        values, sources, _ = config.load(write_config('{"trigger": "explicit"}'), {'FINDING_VIEWER_TRIGGER': ' OFF '})
-        self.assertEqual((values['trigger'], sources['trigger']), ('off', 'FINDING_VIEWER_TRIGGER'))
-
-    def test_a_trigger_outside_the_choices_is_one_problem(self):
-        values, _, problems = config.load(write_config('{"trigger": "always"}'), {'FINDING_VIEWER_TRIGGER': 'never'})
-        self.assertEqual(values['trigger'], 'explicit')
-        self.assertEqual(len(problems), 2)
-        self.assertTrue(all('expected one of explicit, mention, off' in p for p in problems))
 
 
 class NonHttpPortTest(unittest.TestCase):
@@ -236,50 +162,34 @@ class PortOverrideTest(unittest.TestCase):
 
 
 class ReportGlobTest(unittest.TestCase):
-    def test_default_glob_finds_an_absolute_report_path_in_backticks(self):
-        regex = hook.report_path_re('.claude/.history/code-reviews/*/*.md')
-        text = 'Saved to `/Users/x/repo/.claude/.history/code-reviews/2026-10-01/pr-12.md`.'
-        self.assertEqual(regex.search(text).group(1), '/Users/x/repo/.claude/.history/code-reviews/2026-10-01/pr-12.md')
-
-    def test_default_glob_finds_a_relative_report_path(self):
-        regex = hook.report_path_re('.claude/.history/code-reviews/*/*.md')
-        found = regex.search('see .claude/.history/code-reviews/a/b.md now')
-        self.assertEqual(found.group(1), '.claude/.history/code-reviews/a/b.md')
-
-    def test_default_glob_needs_a_folder_level_so_a_flat_report_is_not_found(self):
-        regex = hook.report_path_re('.claude/.history/code-reviews/*/*.md')
-        self.assertIsNone(regex.search('see .claude/.history/code-reviews/pr-12.md'))
-
-    def test_default_glob_finds_a_path_inside_a_markdown_link(self):
-        regex = hook.report_path_re('.claude/.history/code-reviews/*/*.md')
-        text = 'see [report](/Users/x/r/.claude/.history/code-reviews/d/pr.md)'
-        self.assertEqual(regex.search(text).group(1), '/Users/x/r/.claude/.history/code-reviews/d/pr.md')
-
-    def test_default_glob_stops_at_a_colon_or_comma_after_the_path(self):
-        regex = hook.report_path_re('.claude/.history/code-reviews/*/*.md')
-        self.assertEqual(regex.search('saved .claude/.history/code-reviews/d/pr.md: done').group(1),
-                         '.claude/.history/code-reviews/d/pr.md')
-        self.assertEqual(regex.search('saved .claude/.history/code-reviews/d/pr.md, done').group(1),
-                         '.claude/.history/code-reviews/d/pr.md')
-
-    def test_double_star_glob_matches_zero_or_more_folders(self):
-        regex = hook.report_path_re('reviews/**/*.md')
-        self.assertEqual(regex.search('see reviews/a.md').group(1), 'reviews/a.md')
-        self.assertEqual(regex.search('see reviews/x/y/a.md').group(1), 'reviews/x/y/a.md')
-
-    def test_repeated_double_star_folders_match_like_one(self):
-        regex = hook.report_path_re('reviews/**/**/*.md')
-        self.assertEqual(regex.search('see reviews/x/y/a.md').group(1), 'reviews/x/y/a.md')
-
-    def test_default_glob_keeps_a_home_folder_prefix(self):
-        regex = hook.report_path_re('.claude/.history/code-reviews/*/*.md')
-        text = 'see ~/Repos/x/.claude/.history/code-reviews/d/p.md'
-        self.assertEqual(regex.search(text).group(1), '~/Repos/x/.claude/.history/code-reviews/d/p.md')
-
-    def test_custom_glob_finds_its_own_paths_only(self):
-        regex = hook.report_path_re('reviews/*.md')
-        self.assertEqual(regex.search('wrote reviews/pr-3.md.').group(1), 'reviews/pr-3.md')
-        self.assertIsNone(regex.search('wrote notes/pr-3.md'))
+    def test_what_a_glob_finds_in_a_text(self):
+        default = '.claude/.history/code-reviews/*/*.md'
+        cases = [  # (case, glob, text, the path found or None)
+            ('an absolute path in backticks', default,
+             'Saved to `/Users/x/repo/.claude/.history/code-reviews/2026-10-01/pr-12.md`.',
+             '/Users/x/repo/.claude/.history/code-reviews/2026-10-01/pr-12.md'),
+            ('a relative path', default, 'see .claude/.history/code-reviews/a/b.md now',
+             '.claude/.history/code-reviews/a/b.md'),
+            ('a flat report, without the folder level', default, 'see .claude/.history/code-reviews/pr-12.md', None),
+            ('a path inside a markdown link', default,
+             'see [report](/Users/x/r/.claude/.history/code-reviews/d/pr.md)',
+             '/Users/x/r/.claude/.history/code-reviews/d/pr.md'),
+            ('stops at a colon', default, 'saved .claude/.history/code-reviews/d/pr.md: done',
+             '.claude/.history/code-reviews/d/pr.md'),
+            ('stops at a comma', default, 'saved .claude/.history/code-reviews/d/pr.md, done',
+             '.claude/.history/code-reviews/d/pr.md'),
+            ('a home folder prefix is kept', default, 'see ~/Repos/x/.claude/.history/code-reviews/d/p.md',
+             '~/Repos/x/.claude/.history/code-reviews/d/p.md'),
+            ('** matches zero folders', 'reviews/**/*.md', 'see reviews/a.md', 'reviews/a.md'),
+            ('** matches several folders', 'reviews/**/*.md', 'see reviews/x/y/a.md', 'reviews/x/y/a.md'),
+            ('repeated **/ match like one', 'reviews/**/**/*.md', 'see reviews/x/y/a.md', 'reviews/x/y/a.md'),
+            ('a custom glob finds its paths', 'reviews/*.md', 'wrote reviews/pr-3.md.', 'reviews/pr-3.md'),
+            ('a custom glob finds no other', 'reviews/*.md', 'wrote notes/pr-3.md', None),
+        ]
+        for case, glob, text, expected in cases:
+            with self.subTest(case):
+                found = hook.report_path_re(glob).search(text)
+                self.assertEqual(found and found.group(1), expected)
 
     def test_latest_report_is_the_newest_file_matching_a_custom_glob(self):
         folder = Path(tempfile.mkdtemp(dir=support.SCRATCH))
@@ -301,24 +211,26 @@ class ReportGlobTest(unittest.TestCase):
 
 
 class ReportPathSpeedTest(unittest.TestCase):
-    """The search runs in the Stop hook, which gives up after 15 s, so a long token must not make it backtrack."""
+    """The search runs in the Stop hook, which gives up after 15 s, so a long token must not make it backtrack. It is
+    timed in this thread's CPU time, which a busy machine hardly changes: the slowest search takes about half a second,
+    and one that grows with the square of these lengths takes tens of seconds."""
     GLOBS = ('.claude/.history/code-reviews/*/*.md', '**/*.md', '*.md', 'reviews/**/*.md', '**/reviews/**/*.md')
     TEXTS = {
         'repeated folder': '/.claude/.history/code-reviews/a/' * 125,
         'repeated name': '/a' * 2000,
         'base64-like blob': 'Ab0+/' * 6400,
-        'one long name': 'a' * 32000,
+        'one long name': 'a' * 64000,
         'slashes': '/' * 32000,
     }
 
-    def test_each_glob_searches_each_long_text_in_under_a_second(self):
+    def test_each_glob_searches_each_long_text_in_under_three_cpu_seconds(self):
         for glob in self.GLOBS:
             regex = hook.report_path_re(glob)
             for label, text in self.TEXTS.items():
                 with self.subTest(glob=glob, text=label):
-                    start = time.monotonic()
+                    start = time.thread_time()
                     regex.search(text)
-                    self.assertLess(time.monotonic() - start, 1.0)
+                    self.assertLess(time.thread_time() - start, 3.0)
 
 
 class DeleteForksTest(unittest.TestCase):
@@ -345,28 +257,17 @@ class DeleteForksTest(unittest.TestCase):
 
 
 class DefaultBaseTest(unittest.TestCase):
-    def repo(self) -> Path:
-        """A repository whose branches are master and trunk, so without a setting the default base is master."""
+    def test_the_base_of_a_repository_whose_branches_are_master_and_trunk(self):
         root = Path(tempfile.mkdtemp(dir=support.SCRATCH)) / 'repo'
         root.mkdir()
-        for args in (['init', '-q'],
-                     ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'init'],
-                     ['branch', 'trunk'],
+        for args in (['init', '-q'], ['commit', '-q', '--allow-empty', '-m', 'init'], ['branch', 'trunk'],
                      ['branch', '-M', 'master']):
-            subprocess.run(['git', '-C', str(root), *args], check=True, capture_output=True)
-        return root
-
-    def test_without_a_setting_the_first_known_branch_is_the_base(self):
-        with support.env(FINDING_VIEWER_DEFAULT_BASE=None):
-            self.assertEqual(store.default_base(self.repo()), 'master')
-
-    def test_a_configured_branch_that_exists_is_the_base(self):
-        with support.env(FINDING_VIEWER_DEFAULT_BASE='trunk'):
-            self.assertEqual(store.default_base(self.repo()), 'trunk')
-
-    def test_a_configured_branch_that_is_missing_falls_back(self):
-        with support.env(FINDING_VIEWER_DEFAULT_BASE='nope'):
-            self.assertEqual(store.default_base(self.repo()), 'master')
+            support.git(root, *args)
+        for case, setting, base in (('without a setting, the first known branch', None, 'master'),
+                                    ('a configured branch that exists', 'trunk', 'trunk'),
+                                    ('a configured branch that is missing falls back', 'nope', 'master')):
+            with self.subTest(case), support.env(FINDING_VIEWER_DEFAULT_BASE=setting):
+                self.assertEqual(store.default_base(root), base)
 
 
 if __name__ == '__main__':
