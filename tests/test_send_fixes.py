@@ -3,15 +3,12 @@ run against the claude stub), and its route."""
 import support  # noqa: F401  first: points the tool at a scratch environment before it is imported
 
 import contextlib
-import http.client
 import io
 import json
 import os
 import subprocess
-import threading
 import time
 import unittest
-from http.server import ThreadingHTTPServer
 from unittest import mock
 
 import handoff
@@ -19,6 +16,7 @@ import jobs
 import paths
 import store
 import triage
+from test_server import ServerTestCase, request
 
 SID = 'sess-send-0001'
 RELAY = 'stub-relay-0001'  # the session id the claude stub reports for a relay that is not the review session
@@ -101,6 +99,8 @@ class SendFixesTests(unittest.TestCase):
         self.assertIn('to="review-tab"', prompt)
         inject = json.loads(paths.INJECT_STATE.read_text(encoding='utf-8'))
         self.assertEqual(inject[SID][name], handoff.page_state(name)[3])
+        rows = [row for row in triage.activity(name)['ended'] if row.get('id') == 'send']
+        self.assertEqual([row['state'] for row in rows], ['done'])  # in the running panel
 
     def test_the_inject_hook_does_not_add_the_sent_triage_to_the_next_prompt(self):
         name = local_page('20261020-140002-send-inject', 'Send inject triage')
@@ -204,43 +204,14 @@ class SendFixesTests(unittest.TestCase):
         code, _body = handoff.send_fixes(name, store.page_data(name))
         self.assertEqual(code, 400)
 
-    def test_the_finished_send_shows_as_done_in_the_running_panel(self):
-        name = local_page('20261020-140007-send-panel', 'Send panel triage')
-        write_decisions(name, 'Send panel triage', {'C1': 'fix'})
-        open_session(self)
-        self.start(name)
-        support.wait_for(lambda: sent(name))
-        rows = [row for row in triage.activity(name)['ended'] if row.get('id') == 'send']
-        self.assertEqual([row['state'] for row in rows], ['done'])
 
-
-class SendRouteTests(unittest.TestCase):
+class SendRouteTests(ServerTestCase):
     """POST /api/send-fixes/<page> through the real request handler on the scratch port."""
-
-    @classmethod
-    def setUpClass(cls):
-        cls.server = ThreadingHTTPServer(('127.0.0.1', triage.PORT), triage.Handler)
-        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.server.shutdown()
-        cls.server.server_close()
-
-    def post(self, name, headers=None):
-        """POST /api/send-fixes/<name>; returns (status, parsed JSON body)."""
-        conn = http.client.HTTPConnection('127.0.0.1', triage.PORT, timeout=5)
-        try:
-            conn.request('POST', f'/api/send-fixes/{name}', headers=headers or {})
-            resp = conn.getresponse()
-            return resp.status, json.loads(resp.read().decode('utf-8'))
-        finally:
-            conn.close()
 
     def test_a_local_page_with_no_open_session_answers_409(self):
         name = local_page('20261020-140011-send-route-closed', 'Route closed triage')
         write_decisions(name, 'Route closed triage', {'C1': 'fix'})
-        status, body = self.post(name, {'X-Finding-Viewer': '1'})
+        status, body = request('POST', f'/api/send-fixes/{name}', headers={'X-Finding-Viewer': '1'})
         self.assertEqual(status, 409)
         self.assertIn(HINT, body['error'])
 

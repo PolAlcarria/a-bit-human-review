@@ -15,112 +15,65 @@ DIFF = {'files': {PATH: {'hunks': [[10, 14], [41, 42]]}}}
 
 
 class WithoutLevelTest(unittest.TestCase):
-    def test_strips_bold_level_label_with_colon(self):
-        self.assertEqual(draft.without_level('**Must-fix:** Round the total.'), 'Round the total.')
-
-    def test_strips_bracketed_label(self):
-        self.assertEqual(draft.without_level('[Nit] spacing'), 'spacing')
-
-    def test_keeps_plain_opening_word(self):
-        self.assertEqual(draft.without_level('Nit picking aside, fine.'), 'Nit picking aside, fine.')
-
-    def test_strips_bold_label_without_colon(self):
-        self.assertEqual(draft.without_level('**Should-fix** handle None'), 'handle None')
-
-    def test_strips_plain_label_with_colon(self):
-        self.assertEqual(draft.without_level('Suggestion: use a set'), 'use a set')
-
-    def test_strips_underscore_bold_label(self):
-        self.assertEqual(draft.without_level('__Question:__ why?'), 'why?')
-
-    def test_keeps_body_when_nothing_would_be_left(self):
-        self.assertEqual(draft.without_level('**Nit:**'), '**Nit:**')
-
-    def test_keeps_lowercase_word_without_label_marks(self):
-        self.assertEqual(draft.without_level('question why this?'), 'question why this?')
-
-    def test_strips_lowercase_spaced_label_with_surrounding_spaces(self):
-        self.assertEqual(draft.without_level('  **must fix**: x'), 'x')
-
-    def test_body_without_any_label_is_unchanged(self):
-        self.assertEqual(draft.without_level('Round the total.'), 'Round the total.')
+    def test_which_opening_labels_are_stripped(self):
+        cases = [  # (case, body, without its level)
+            ('bold label with colon', '**Must-fix:** Round the total.', 'Round the total.'),
+            ('bracketed label', '[Nit] spacing', 'spacing'),
+            ('plain opening word is kept', 'Nit picking aside, fine.', 'Nit picking aside, fine.'),
+            ('bold label without colon', '**Should-fix** handle None', 'handle None'),
+            ('plain label with colon', 'Suggestion: use a set', 'use a set'),
+            ('underscore bold label', '__Question:__ why?', 'why?'),
+            ('kept when nothing would be left', '**Nit:**', '**Nit:**'),
+            ('lowercase word without label marks is kept', 'question why this?', 'question why this?'),
+            ('lowercase spaced label and surrounding spaces', '  **must fix**: x', 'x'),
+            ('no label at all', 'Round the total.', 'Round the total.'),
+        ]
+        for case, body, expected in cases:
+            with self.subTest(case):
+                self.assertEqual(draft.without_level(body), expected)
 
 
 class WithLevelTest(unittest.TestCase):
-    def test_level_in_bold_then_text_on_the_same_line(self):
-        self.assertEqual(draft.with_level('must-fix', 'Round it.'), '**Must-fix:** Round it.')
-
-    def test_code_fence_goes_on_its_own_line(self):
-        self.assertEqual(draft.with_level('nit', '```py\nx\n```'), '**Nit:**\n\n```py\nx\n```')
-
-    def test_tilde_fence_goes_on_its_own_line(self):
-        self.assertEqual(draft.with_level('nit', '~~~\nx\n~~~'), '**Nit:**\n\n~~~\nx\n~~~')
-
-    def test_bullet_list_goes_on_its_own_line(self):
-        self.assertEqual(draft.with_level('question', '- a list'), '**Question:**\n\n- a list')
-
-    def test_table_goes_on_its_own_line(self):
-        self.assertEqual(draft.with_level('suggestion', '| a | b |'), '**Suggestion:**\n\n| a | b |')
-
-    def test_numbered_list_goes_on_its_own_line(self):
-        self.assertEqual(draft.with_level('should-fix', '1. first'), '**Should-fix:**\n\n1. first')
-
-    def test_heading_goes_on_its_own_line(self):
-        self.assertEqual(draft.with_level('nit', '# Title'), '**Nit:**\n\n# Title')
-
-    def test_quote_goes_on_its_own_line(self):
-        self.assertEqual(draft.with_level('nit', '> quoted'), '**Nit:**\n\n> quoted')
-
-    def test_dash_inside_a_line_does_not_start_a_block(self):
-        self.assertEqual(draft.with_level('nit', 'x - not a list'), '**Nit:** x - not a list')
-
-    def test_empty_level_gives_text_unchanged(self):
-        self.assertEqual(draft.with_level('', 'plain'), 'plain')
-
-    def test_unknown_level_gives_text_unchanged(self):
-        self.assertEqual(draft.with_level('bogus', 'plain'), 'plain')
-
-    def test_severity_without_level_gives_text_unchanged(self):
-        self.assertEqual(draft.with_level('finding', 'plain'), 'plain')
+    def test_how_the_level_opens_a_body(self):
+        cases = [  # (case, level, body, result); a Markdown block goes on its own line
+            ('text on the same line', 'must-fix', 'Round it.', '**Must-fix:** Round it.'),
+            ('code fence', 'nit', '```py\nx\n```', '**Nit:**\n\n```py\nx\n```'),
+            ('tilde fence', 'nit', '~~~\nx\n~~~', '**Nit:**\n\n~~~\nx\n~~~'),
+            ('bullet list', 'question', '- a list', '**Question:**\n\n- a list'),
+            ('table', 'suggestion', '| a | b |', '**Suggestion:**\n\n| a | b |'),
+            ('numbered list', 'should-fix', '1. first', '**Should-fix:**\n\n1. first'),
+            ('heading', 'nit', '# Title', '**Nit:**\n\n# Title'),
+            ('quote', 'nit', '> quoted', '**Nit:**\n\n> quoted'),
+            ('a dash inside a line starts no block', 'nit', 'x - not a list', '**Nit:** x - not a list'),
+            ('empty level', '', 'plain', 'plain'),
+            ('unknown level', 'bogus', 'plain', 'plain'),
+            ('a severity without a level', 'finding', 'plain', 'plain'),
+        ]
+        for case, level, body, expected in cases:
+            with self.subTest(case):
+                self.assertEqual(draft.with_level(level, body), expected)
 
     def test_without_level_undoes_with_level(self):
         self.assertEqual(draft.without_level(draft.with_level('must-fix', 'Round it.')), 'Round it.')
 
 
 class InDiffTest(unittest.TestCase):
-    def test_line_before_first_hunk_is_outside(self):
-        self.assertIs(draft.in_diff(DIFF, PATH, 9), False)
-
-    def test_first_line_of_hunk_is_inside(self):
-        self.assertIs(draft.in_diff(DIFF, PATH, 10), True)
-
-    def test_last_line_of_hunk_is_inside(self):
-        self.assertIs(draft.in_diff(DIFF, PATH, 14), True)
-
-    def test_line_after_hunk_is_outside(self):
-        self.assertIs(draft.in_diff(DIFF, PATH, 15), False)
-
-    def test_line_in_second_hunk_is_inside(self):
-        self.assertIs(draft.in_diff(DIFF, PATH, 41), True)
-
-    def test_range_starting_before_the_hunk_is_outside(self):
-        self.assertIs(draft.in_diff(DIFF, PATH, 12, 9), False)
-
-    def test_range_inside_one_hunk_is_inside(self):
-        self.assertIs(draft.in_diff(DIFF, PATH, 13, 11), True)
-
-    def test_range_across_two_hunks_is_outside(self):
-        self.assertIs(draft.in_diff(DIFF, PATH, 41, 14), False)
-
-    def test_file_not_in_the_diff_is_outside(self):
-        self.assertIs(draft.in_diff(DIFF, 'src/app/other.py', 10), False)
-
-    def test_data_without_files_is_outside(self):
-        self.assertIs(draft.in_diff({}, 'x', 1), False)
-
-
-if __name__ == '__main__':
-    unittest.main()
+    def test_which_lines_are_in_a_hunk(self):
+        cases = [  # (case, data, path, line, the other end of the range or None, inside)
+            ('before the first hunk', DIFF, PATH, 9, None, False),
+            ('first line of a hunk', DIFF, PATH, 10, None, True),
+            ('last line of a hunk', DIFF, PATH, 14, None, True),
+            ('after a hunk', DIFF, PATH, 15, None, False),
+            ('in the second hunk', DIFF, PATH, 41, None, True),
+            ('range starting before the hunk', DIFF, PATH, 12, 9, False),
+            ('range inside one hunk', DIFF, PATH, 13, 11, True),
+            ('range across two hunks', DIFF, PATH, 41, 14, False),
+            ('file not in the diff', DIFF, 'src/app/other.py', 10, None, False),
+            ('data without files', {}, 'x', 1, None, False),
+        ]
+        for case, data, path, line, other, inside in cases:
+            with self.subTest(case):
+                self.assertIs(draft.in_diff(data, path, line, *([] if other is None else [other])), inside)
 
 
 class ContextTest(unittest.TestCase):
@@ -228,3 +181,7 @@ class ChosenContextTest(unittest.TestCase):
         self.assertEqual(triage.chosen_context({'context': 'fork'}), ('fork', None))
         self.assertEqual(triage.chosen_context({}), (None, None))
         self.assertEqual(triage.chosen_context({'context': 'both'}), (None, 'context must be fork or fresh'))
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-22
+
 ### Fixed
 - A PR comment holding a Unicode line separator is no longer dropped when a re-review reads the PR's comments, and
   what `gh` prints is read as UTF-8 whatever the locale.

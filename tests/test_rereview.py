@@ -36,63 +36,38 @@ def good_answer():
 
 class NextIdTest(unittest.TestCase):
     def test_one_past_the_highest_number_for_the_letter(self):
-        self.assertEqual(next_id('W', {'W1', 'W3', 'C7', 'W10x'}), 'W4')
+        for case, letter, taken, expected in (('only that letter, as a number', 'W', {'W1', 'W3', 'C7', 'W10x'}, 'W4'),
+                                              ('the first when none is taken', 'Q', set(), 'Q1'),
+                                              ('past the highest, across a gap', 'C', {'C2', 'C10'}, 'C11')):
+            with self.subTest(case):
+                self.assertEqual(next_id(letter, taken), expected)
 
-    def test_first_number_when_none_is_taken(self):
-        self.assertEqual(next_id('Q', set()), 'Q1')
 
-    def test_one_past_the_highest_even_across_a_gap(self):
-        self.assertEqual(next_id('C', {'C2', 'C10'}), 'C11')
+def entry(fid, status, severity, title='t', why='', anchors=()):
+    """An entry as parse_answer gives it for item()'s default body."""
+    return {'id': fid, 'status': status, 'severity': severity, 'title': title, 'body': 'b', 'recurring': None,
+            'why': why, 'author_said': 'none', 'anchors': list(anchors)}
 
 
 class ParseAnswerTest(unittest.TestCase):
     def parse(self, out, taken=TAKEN):
         return parse_answer(out, DATA, set(taken))
 
-    def error(self, out):
-        with self.assertRaises(ValueError) as cm:
-            parse_answer(out, DATA, set(TAKEN))
-        return str(cm.exception)
-
-    def test_answer_has_one_entry_per_item_in_order(self):
-        self.assertEqual([a['id'] for a in self.parse(good_answer())], ['C1', 'W1', 'W4', 'W5', 'F1'])
-
-    def test_still_applies_entry_is_kept_as_the_review_has_it(self):
-        self.assertEqual(self.parse(good_answer())[0], {
-            'id': 'C1', 'status': 'still_applies', 'severity': 'critical', 'title': 't', 'body': 'b',
-            'recurring': None, 'why': '', 'author_said': 'none', 'anchors': []})
-
-    def test_fixed_entry_has_its_why_with_whitespace_collapsed(self):
-        self.assertEqual(self.parse(good_answer())[1], {
-            'id': 'W1', 'status': 'fixed', 'severity': 'warning', 'title': 't', 'body': 'b',
-            'recurring': None, 'why': 'Guarded now', 'author_said': 'none', 'anchors': []})
-
-    def test_new_entry_takes_the_first_id_after_the_highest_taken(self):
-        self.assertEqual(self.parse(good_answer())[2], {
-            'id': 'W4', 'status': 'new', 'severity': 'warning', 'title': 'Leaks a file handle', 'body': 'b',
-            'recurring': None, 'why': '', 'author_said': 'none', 'anchors': [
-                {'raw': 'src/app/io.py:5', 'path': SRC, 'start': 5, 'end': 5, 'pos': 0},
-                {'raw': 'src/app/io.py:7-407', 'path': SRC, 'start': 7, 'end': 407, 'pos': 0}]})
-
-    def test_new_entry_title_has_whitespace_collapsed(self):
-        self.assertEqual(self.parse(good_answer())[2]['title'], 'Leaks a file handle')
-
-    def test_new_entry_anchors_drop_unusable_locations_and_clamp_the_end(self):
-        self.assertEqual([(a['raw'], a['start'], a['end']) for a in self.parse(good_answer())[2]['anchors']],
+    def test_a_good_answer_has_one_checked_entry_per_item(self):
+        answer = self.parse(good_answer())
+        self.assertEqual([a['id'] for a in answer], ['C1', 'W1', 'W4', 'W5', 'F1'])
+        self.assertEqual(answer[0], entry('C1', 'still_applies', 'critical'))  # kept as the review has it
+        self.assertEqual(answer[1], entry('W1', 'fixed', 'warning', why='Guarded now'))  # whitespace collapsed
+        # A new entry takes the first id after the highest taken; unusable locations go and the end is clamped.
+        anchors = [{'raw': 'src/app/io.py:5', 'path': SRC, 'start': 5, 'end': 5, 'pos': 0},
+                   {'raw': 'src/app/io.py:7-407', 'path': SRC, 'start': 7, 'end': 407, 'pos': 0}]
+        self.assertEqual(answer[2], entry('W4', 'new', 'warning', 'Leaks a file handle', anchors=anchors))
+        self.assertEqual(answer[2]['title'], 'Leaks a file handle')
+        self.assertEqual([(a['raw'], a['start'], a['end']) for a in answer[2]['anchors']],
                          [('src/app/io.py:5', 5, 5), ('src/app/io.py:7-407', 7, 407)])
-
-    def test_new_entry_without_id_gets_the_id_after_the_previous_new_one(self):
-        self.assertEqual(self.parse(good_answer())[3], {
-            'id': 'W5', 'status': 'new', 'severity': 'warning', 'title': 'Second new', 'body': 'b',
-            'recurring': None, 'why': '', 'author_said': 'none', 'anchors': []})
-
-    def test_unknown_severity_becomes_finding(self):
-        self.assertEqual(self.parse(good_answer())[4], {
-            'id': 'F1', 'status': 'new', 'severity': 'finding', 'title': 'Q new', 'body': 'b',
-            'recurring': None, 'why': '', 'author_said': 'none', 'anchors': []})
-
-    def test_new_ids_skip_taken_ids_and_each_other(self):
-        self.assertEqual([a['id'] for a in self.parse(good_answer()) if a['status'] == 'new'], ['W4', 'W5', 'F1'])
+        self.assertEqual(answer[3], entry('W5', 'new', 'warning', 'Second new'))  # after the previous new one
+        self.assertEqual(answer[4], entry('F1', 'new', 'finding', 'Q new'))  # an unknown severity
+        self.assertEqual([a['id'] for a in answer if a['status'] == 'new'], ['W4', 'W5', 'F1'])
 
     def test_taken_ids_set_is_not_mutated(self):
         taken = set(TAKEN)
@@ -103,51 +78,41 @@ class ParseAnswerTest(unittest.TestCase):
         out = {'findings': [item('C1', 'still_applies', severity='critical'), item('W1', 'fixed')]}
         self.assertEqual([a['id'] for a in self.parse(out)], ['C1', 'W1'])
 
-    def test_recurring_that_is_not_a_bool_becomes_none(self):
-        out = {'findings': [item('C1', 'fixed', recurring='yes'), item('W1', 'changed')]}
-        self.assertEqual(self.parse(out)[0]['recurring'], None)
-
-    def test_recurring_bool_is_kept(self):
-        out = {'findings': [item('C1', 'fixed'), item('W1', 'changed', recurring=True)]}
-        self.assertEqual(self.parse(out)[1]['recurring'], True)
+    def test_recurring_is_a_bool_or_none(self):
+        dropped = {'findings': [item('C1', 'fixed', recurring='yes'), item('W1', 'changed')]}
+        self.assertEqual(self.parse(dropped)[0]['recurring'], None)
+        kept = {'findings': [item('C1', 'fixed'), item('W1', 'changed', recurring=True)]}
+        self.assertEqual(self.parse(kept)[1]['recurring'], True)
 
     def test_id_keeps_only_word_characters_dots_and_dashes(self):
         out = {'findings': [item('C1<b>', 'fixed'), item('W1', 'changed')]}
         data = {'findings': [{'id': 'C1b', 'severity': 'critical'}, {'id': 'W1', 'severity': 'warning'}]}
         self.assertEqual(parse_answer(out, data, set())[0]['id'], 'C1b')
 
-    def test_no_answer_object_is_refused(self):
-        self.assertEqual(self.error(None), 'it has no list of findings')
-
-    def test_findings_that_is_not_a_list_is_refused(self):
-        self.assertEqual(self.error({'findings': 'x'}), 'it has no list of findings')
-
-    def test_entry_that_is_not_an_object_is_refused(self):
-        self.assertEqual(self.error({'findings': ['x']}), 'entry 1 is not an object')
-
-    def test_unknown_status_is_refused(self):
-        self.assertEqual(self.error({'findings': [item('C1', 'gone')]}),
-                         "C1 has the status 'gone', which is not one of still_applies, changed, fixed, dismissed, new")
-
-    def test_unknown_status_on_an_entry_without_id_names_the_entry(self):
-        self.assertEqual(self.error({'findings': [item('', 'gone')]}),
-                         "entry 1 has the status 'gone', which is not one of still_applies, changed, fixed, dismissed, new")
-
-    def test_id_not_on_the_page_cannot_be_fixed(self):
-        self.assertEqual(self.error({'findings': [item('Z9', 'fixed')]}),
-                         'Z9 is not a finding on the page, so it cannot be fixed')
-
-    def test_id_given_twice_is_refused(self):
-        out = {'findings': [item('C1', 'fixed'), item('C1', 'changed'), item('W1', 'fixed')]}
-        self.assertEqual(self.error(out), 'C1 comes back twice')
-
-    def test_new_finding_without_title_is_refused(self):
-        out = {'findings': [item('C1', 'fixed'), item('W1', 'fixed'), item('', 'new', title='  ')]}
-        self.assertEqual(self.error(out), 'new finding 3 has no title')
-
-    def test_finding_left_out_is_refused(self):
-        self.assertEqual(self.error({'findings': [item('C1', 'fixed')]}),
-                         'it leaves out W1: every finding on the page needs a status')
+    def test_a_bad_answer_is_refused_with_the_reason(self):
+        statuses = 'which is not one of still_applies, changed, fixed, dismissed, new'
+        fixed = [item('C1', 'fixed'), item('W1', 'fixed')]
+        cases = [  # (case, the answer, the error)
+            ('no answer object', None, 'it has no list of findings'),
+            ('findings that is not a list', {'findings': 'x'}, 'it has no list of findings'),
+            ('an entry that is not an object', {'findings': ['x']}, 'entry 1 is not an object'),
+            ('an unknown status', {'findings': [item('C1', 'gone')]}, f"C1 has the status 'gone', {statuses}"),
+            ('an unknown status without id names the entry', {'findings': [item('', 'gone')]},
+             f"entry 1 has the status 'gone', {statuses}"),
+            ('an id not on the page cannot be fixed', {'findings': [item('Z9', 'fixed')]},
+             'Z9 is not a finding on the page, so it cannot be fixed'),
+            ('an id given twice',
+             {'findings': [item('C1', 'fixed'), item('C1', 'changed'), item('W1', 'fixed')]}, 'C1 comes back twice'),
+            ('a new finding without title', {'findings': fixed + [item('', 'new', title='  ')]},
+             'new finding 3 has no title'),
+            ('a finding left out', {'findings': [item('C1', 'fixed')]},
+             'it leaves out W1: every finding on the page needs a status'),
+        ]
+        for case, out, error in cases:
+            with self.subTest(case):
+                with self.assertRaises(ValueError) as cm:
+                    parse_answer(out, DATA, set(TAKEN))
+                self.assertEqual(str(cm.exception), error)
 
 
 LINES = [f'line {i}' for i in range(1, 61)]
@@ -195,28 +160,21 @@ class CarryTriageTest(unittest.TestCase):
         dec = {**copy.deepcopy(self.dec), 'mode': 'fix'}
         self.assertEqual(carry_triage(dec, self.old, self.new, self.changed, 'h2')['mode'], 'fix')
 
-    def test_c1_keeps_status_note_and_mode(self):
-        self.assertEqual((self.f['C1']['status'], self.f['C1']['note'], self.f['C1']['mode']), ('post', 'keep', 'note'))
+    def test_a_finding_whose_line_moved_keeps_its_triage_and_picked_line(self):
+        c1 = self.f['C1']
+        self.assertEqual((c1['status'], c1['note'], c1['mode']), ('post', 'keep', 'note'))
+        self.assertEqual(c1['anchor'], {'path': BILL, 'line': 23, 'in_diff': True})  # the picked line, through the diff
+        self.assertNotIn('anchor_reset', c1)
+        self.assertNotIn('recheck', c1)
+        self.assertEqual((c1['title'], c1['severity'], c1['body']), ('Rounding', 'critical', 'b1'))  # the new page's
 
-    def test_c1_picked_line_moves_through_the_diff(self):
-        self.assertEqual(self.f['C1']['anchor'], {'path': BILL, 'line': 23, 'in_diff': True})
-
-    def test_c1_moved_line_has_no_reset_and_no_recheck(self):
-        self.assertNotIn('anchor_reset', self.f['C1'])
-        self.assertNotIn('recheck', self.f['C1'])
-
-    def test_c1_takes_title_severity_and_body_from_the_new_page(self):
-        self.assertEqual((self.f['C1']['title'], self.f['C1']['severity'], self.f['C1']['body']),
-                         ('Rounding', 'critical', 'b1'))
-
-    def test_w1_line_that_changed_is_reset_to_the_first_flagged_line(self):
-        self.assertEqual(self.f['W1']['anchor_reset'], {'path': BILL, 'line': 41, 'at': 'h2'})
-
-    def test_w1_reset_anchor_goes_to_the_new_default_line(self):
-        self.assertEqual(self.f['W1']['anchor'], {'path': BILL, 'line': 42, 'in_diff': True})
-
-    def test_w1_changed_post_is_rechecked_at_this_head(self):
-        self.assertEqual(self.f['W1']['recheck'], 'h2')
+    def test_a_reworded_finding_whose_line_changed_is_reset_and_rechecked(self):
+        w1 = self.f['W1']
+        self.assertEqual(w1['anchor_reset'], {'path': BILL, 'line': 41, 'at': 'h2'})  # the first flagged line
+        self.assertEqual(w1['anchor'], {'path': BILL, 'line': 42, 'in_diff': True})  # the new default line
+        self.assertEqual(w1['recheck'], 'h2')  # a post on a changed finding
+        self.assertEqual((w1['title'], w1['body']), ('Loop v2', 'b2 changed'))
+        self.assertEqual((w1['note'], w1['mode'], w1['status']), ('n2', 'comment', 'post'))
 
     def test_w1_changed_skip_is_not_rechecked(self):
         dec = copy.deepcopy(self.dec_before)
@@ -225,42 +183,24 @@ class CarryTriageTest(unittest.TestCase):
         self.assertEqual(w1['status'], 'skip')
         self.assertNotIn('recheck', w1)
 
-    def test_w1_takes_the_reworded_title_and_body(self):
-        self.assertEqual((self.f['W1']['title'], self.f['W1']['body']), ('Loop v2', 'b2 changed'))
-
-    def test_w1_keeps_its_note_and_mode(self):
-        self.assertEqual((self.f['W1']['note'], self.f['W1']['mode'], self.f['W1']['status']), ('n2', 'comment', 'post'))
-
-    def test_s1_fixed_finding_loses_its_recheck(self):
-        self.assertNotIn('recheck', self.f['S1'])
-
-    def test_s1_keeps_skip_status_and_note(self):
-        self.assertEqual((self.f['S1']['status'], self.f['S1']['note']), ('skip', ''))
-
-    def test_s1_anchor_is_the_default_line_outside_the_diff(self):
-        self.assertEqual(self.f['S1']['anchor'], {'path': BILL, 'line': 52, 'in_diff': False})
-
-    def test_new_finding_starts_undecided(self):
+    def test_fixed_new_and_gone_findings(self):
+        s1 = self.f['S1']  # fixed: no recheck, the default line outside the diff
+        self.assertNotIn('recheck', s1)
+        self.assertEqual((s1['status'], s1['note']), ('skip', ''))
+        self.assertEqual(s1['anchor'], {'path': BILL, 'line': 52, 'in_diff': False})
         self.assertEqual(self.f['W2'], {'status': None, 'note': '', 'mode': 'note', 'title': 'New one',
                                         'severity': 'warning', 'body': 'b4',
                                         'anchor': {'path': BILL, 'line': 10, 'in_diff': False}})
-
-    def test_finding_no_longer_on_the_page_keeps_its_triage(self):
+        # A finding no longer on the page keeps its triage.
         self.assertEqual(self.f['Q9'], {'status': 'post', 'note': 'gone id', 'mode': 'note'})
 
-    def test_top_level_keeps_the_rereview_count(self):
-        self.assertEqual(self.out['rereviews'], 0)
-
-    def test_top_level_takes_the_page_fields_of_the_new_page(self):
+    def test_top_level_keys_and_the_input(self):
         o = self.out
+        self.assertEqual(o['rereviews'], 0)
         self.assertEqual((o['page'], o['title'], o['subtitle'], o['pr'], o['session_id'], o['repo_root']),
                          ('p1', 'Code review · PR #4242', 's', 4242, 'sess-0001-aaaa', '/work/billing'))
-
-    def test_updated_is_a_utc_timestamp_ending_in_z(self):
-        self.assertRegex(self.out['updated'], r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$')
-
-    def test_input_decisions_are_not_modified(self):
-        self.assertEqual(self.dec, self.dec_before)
+        self.assertRegex(o['updated'], r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$')
+        self.assertEqual(self.dec, self.dec_before)  # the input decisions are not modified
 
     def test_anchor_the_reviewer_never_moved_takes_the_new_default(self):
         dec = copy.deepcopy(self.dec_before)
@@ -269,22 +209,15 @@ class CarryTriageTest(unittest.TestCase):
         self.assertEqual(f['C1']['anchor'], {'path': BILL, 'line': 22, 'in_diff': True})
         self.assertNotIn('anchor_reset', f['C1'])
 
-    def test_default_anchor_is_first_flagged_line_inside_a_hunk(self):
+    def test_default_anchor(self):
+        def flagged(hunks):
+            data = {'files': {BILL: {'lines': list(LINES), 'hunks': hunks}}}
+            return default_anchor(data, {'locations': [{'path': BILL, 'start': 15, 'end': 20}]})
+
+        # The first flagged line inside a hunk, else (no hunks) the first flagged line.
         self.assertEqual(default_anchor(self.old, self.old['findings'][0]), {'path': BILL, 'line': 20})
-
-    def test_default_anchor_prefers_a_flagged_line_inside_a_hunk(self):
-        data = {'files': {BILL: {'lines': list(LINES), 'hunks': [[18, 25]]}}}
-        f = {'locations': [{'path': BILL, 'start': 15, 'end': 20}]}
-        self.assertEqual(default_anchor(data, f), {'path': BILL, 'line': 18})
-
-    def test_default_anchor_without_hunks_is_the_first_flagged_line(self):
-        data = {'files': {BILL: {'lines': list(LINES), 'hunks': []}}}
-        f = {'locations': [{'path': BILL, 'start': 15, 'end': 20}]}
-        self.assertEqual(default_anchor(data, f), {'path': BILL, 'line': 15})
-
-
-if __name__ == '__main__':
-    unittest.main()
+        self.assertEqual(flagged([[18, 25]]), {'path': BILL, 'line': 18})
+        self.assertEqual(flagged([]), {'path': BILL, 'line': 15})
 
 
 class DismissedTest(unittest.TestCase):
@@ -460,3 +393,6 @@ class ContextSizeTest(unittest.TestCase):
         with support.env(FINDING_VIEWER_REREVIEW_CONTEXT='fresh'):
             self.assertEqual(rereview.view(data, None)['context_tokens'], 80000)
 
+
+if __name__ == '__main__':
+    unittest.main()

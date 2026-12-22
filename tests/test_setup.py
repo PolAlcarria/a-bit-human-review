@@ -1,9 +1,9 @@
 """doctor, install and uninstall: the hooks and /findings command in a fake home, each check, doctor end to end."""
+from __future__ import annotations
+
 import support  # noqa: F401  first: points the tool at a scratch environment before it is imported
 
-import contextlib
 import http.server
-import io
 import json
 import os
 import shlex
@@ -19,6 +19,7 @@ from unittest import mock
 
 import setup_cmds
 import triage
+from support import printed
 
 OTHER = '/usr/local/bin/other-stop'
 QUOTED = shlex.quote(str(setup_cmds.SCRIPT))
@@ -41,14 +42,6 @@ def home_env(home: Path):
     return support.env(HOME=str(home), CLAUDE_PLUGIN_ROOT=None, CLAUDE_PLUGIN_DATA=None)
 
 
-def printed(func, *args):
-    """Run ``func(*args)``; returns (its result, what it printed)."""
-    out = io.StringIO()
-    with contextlib.redirect_stdout(out):
-        result = func(*args)
-    return result, out.getvalue()
-
-
 def write(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding='utf-8')
@@ -60,6 +53,18 @@ def free_port() -> int:
         return s.getsockname()[1]
 
 
+def home_with(settings: dict = OLD) -> tuple[Path, Path, str]:
+    """A fake home whose settings.json holds ``settings``; returns (the home, the file, its text)."""
+    home = make_home()
+    path, text = home / '.claude' / 'settings.json', json.dumps(settings, indent=2) + '\n'
+    write(path, text)
+    return home, path, text
+
+
+def read_json(path: Path) -> dict:
+    return json.loads(path.read_text(encoding='utf-8'))
+
+
 def hook_commands(settings: dict) -> list[str]:
     """Every command hook's command in a settings object, in file order."""
     return [entry['command'] for groups in settings.get('hooks', {}).values()
@@ -67,12 +72,11 @@ def hook_commands(settings: dict) -> list[str]:
 
 
 class InstallTest(unittest.TestCase):
-    def test_install_replaces_the_old_stop_hook_and_keeps_the_other_one(self):
-        home = make_home()
-        write(home / '.claude' / 'settings.json', json.dumps(OLD, indent=2) + '\n')
+    def test_install_replaces_the_old_stop_hook_keeps_the_other_and_backs_the_file_up(self):
+        home, path, text = home_with()
         with home_env(home):
             code, _ = printed(setup_cmds.install)
-            settings = json.loads((home / '.claude' / 'settings.json').read_text(encoding='utf-8'))
+            settings = read_json(path)
         self.assertEqual(code, 0)
         stop = settings['hooks']['Stop']
         self.assertEqual([g['hooks'][0]['command'] for g in stop], [OTHER, OURS_HOOK])
@@ -80,14 +84,7 @@ class InstallTest(unittest.TestCase):
         self.assertEqual(settings['hooks']['UserPromptSubmit'],
                          [{'hooks': [{'type': 'command', 'command': OURS_INJECT, 'timeout': 10}]}])
         self.assertEqual(settings['model'], 'opus')
-
-    def test_install_copies_the_original_settings_to_a_backup_first(self):
-        home = make_home()
-        text = json.dumps(OLD, indent=2) + '\n'
-        write(home / '.claude' / 'settings.json', text)
-        with home_env(home):
-            printed(setup_cmds.install)
-        self.assertEqual((home / '.claude' / 'settings.json.bak').read_text(encoding='utf-8'), text)
+        self.assertEqual(path.with_name('settings.json.bak').read_text(encoding='utf-8'), text)  # the original
 
     def test_install_writes_the_findings_command_for_this_copy(self):
         home = make_home()
@@ -105,7 +102,7 @@ class InstallTest(unittest.TestCase):
         home = make_home()
         with home_env(home):
             code, _ = printed(setup_cmds.install)
-            settings = json.loads((home / '.claude' / 'settings.json').read_text(encoding='utf-8'))
+            settings = read_json(home / '.claude' / 'settings.json')
         self.assertEqual(code, 0)
         self.assertEqual(settings['hooks']['Stop'],
                          [{'hooks': [{'type': 'command', 'command': OURS_HOOK, 'timeout': 15}]}])
@@ -114,9 +111,7 @@ class InstallTest(unittest.TestCase):
         self.assertFalse((home / '.claude' / 'settings.json.bak').exists())
 
     def test_install_twice_changes_nothing_the_second_time(self):
-        home = make_home()
-        path = home / '.claude' / 'settings.json'
-        write(path, json.dumps(OLD, indent=2) + '\n')
+        home, path, _ = home_with()
         with home_env(home):
             printed(setup_cmds.install)
             before = path.read_bytes()
@@ -125,21 +120,16 @@ class InstallTest(unittest.TestCase):
         self.assertIn('Nothing to change', out)
         self.assertEqual(path.read_bytes(), before)
 
-    def test_install_refuses_inside_a_plugin(self):
-        home = make_home()
-        with support.env(HOME=str(home), CLAUDE_PLUGIN_ROOT='/x', CLAUDE_PLUGIN_DATA=None):
-            code, out = printed(setup_cmds.install)
-        self.assertEqual(code, 1)
-        self.assertIn('plugin', out)
-        self.assertEqual(os.listdir(home), [])
-
-    def test_install_refuses_when_only_the_plugin_data_folder_is_set_and_writes_nothing(self):
-        home = make_home()
-        with support.env(HOME=str(home), CLAUDE_PLUGIN_ROOT=None, CLAUDE_PLUGIN_DATA='/x'):
-            code, out = printed(setup_cmds.install)
-        self.assertEqual(code, 1)
-        self.assertIn('plugin', out)
-        self.assertEqual(os.listdir(home), [])
+    def test_install_refuses_inside_a_plugin_and_writes_nothing(self):
+        for case, root, data in (('the plugin root is set', '/x', None),
+                                 ('only the plugin data folder is set', None, '/x')):
+            with self.subTest(case):
+                home = make_home()
+                with support.env(HOME=str(home), CLAUDE_PLUGIN_ROOT=root, CLAUDE_PLUGIN_DATA=data):
+                    code, out = printed(setup_cmds.install)
+                self.assertEqual(code, 1)
+                self.assertIn('plugin', out)
+                self.assertEqual(os.listdir(home), [])
 
     def test_install_leaves_a_foreign_findings_command_alone_and_fails(self):
         home = make_home()
@@ -162,9 +152,7 @@ class InstallTest(unittest.TestCase):
         self.assertEqual(path.read_text(encoding='utf-8'), '{"hooks": []}\n')
 
     def test_install_keeps_the_mode_of_settings_and_its_backup(self):
-        home = make_home()
-        path = home / '.claude' / 'settings.json'
-        write(path, json.dumps(OLD, indent=2) + '\n')
+        home, path, _ = home_with()
         os.chmod(path, 0o600)
         with home_env(home):
             printed(setup_cmds.install)
@@ -174,16 +162,14 @@ class InstallTest(unittest.TestCase):
             self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
 
     def test_install_puts_the_other_hook_of_our_old_group_back_in_its_place(self):
-        home = make_home()
         settings = {'hooks': {'Stop': [{'hooks': [
             {'type': 'command', 'command': 'python3 ~/old/finding_viewer.py hook', 'timeout': 15},
             {'type': 'command', 'command': OTHER},
         ]}]}}
-        path = home / '.claude' / 'settings.json'
-        write(path, json.dumps(settings, indent=2) + '\n')
+        home, path, _ = home_with(settings)
         with home_env(home):
             code, _ = printed(setup_cmds.install)
-            after = json.loads(path.read_text(encoding='utf-8'))
+            after = read_json(path)
         self.assertEqual(code, 0)
         self.assertEqual(after['hooks']['Stop'], [
             {'hooks': [{'type': 'command', 'command': OTHER}]},
@@ -202,7 +188,7 @@ class InstallTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertTrue(link.is_symlink())
         self.assertEqual(os.readlink(link), str(target))
-        commands = hook_commands(json.loads(target.read_text(encoding='utf-8')))
+        commands = hook_commands(read_json(target))
         self.assertIn(OURS_HOOK, commands)
         self.assertIn(OURS_INJECT, commands)
         self.assertTrue(target.with_name('settings.json.bak').exists())
@@ -214,7 +200,7 @@ class InstallTest(unittest.TestCase):
         home = make_home()
         with home_env(home), mock.patch.object(setup_cmds, 'SCRIPT', spaced):
             code, _ = printed(setup_cmds.install)
-            settings = json.loads((home / '.claude' / 'settings.json').read_text(encoding='utf-8'))
+            settings = read_json(home / '.claude' / 'settings.json')
             text = (home / '.claude' / 'commands' / 'findings.md').read_text(encoding='utf-8')
             status = setup_cmds.check_hooks(setup_cmds.manual_hooks(settings), False)[0]
             again, out = printed(setup_cmds.install)
@@ -234,7 +220,7 @@ class InstallTest(unittest.TestCase):
         home = make_home()
         with home_env(home), mock.patch.object(setup_cmds, 'SCRIPT', spaced):
             code, _ = printed(setup_cmds.install)
-            settings = json.loads((home / '.claude' / 'settings.json').read_text(encoding='utf-8'))
+            settings = read_json(home / '.claude' / 'settings.json')
             hooks_status = setup_cmds.check_hooks(setup_cmds.manual_hooks(settings), False)[0]
             command_status = setup_cmds.check_command(False)[0]
             again, out = printed(setup_cmds.install)
@@ -255,16 +241,14 @@ class InstallTest(unittest.TestCase):
         os.chmod(tmp, 0o444)
         with home_env(home):
             code, _ = printed(setup_cmds.install)
-            settings = json.loads(path.read_text(encoding='utf-8'))
+            settings = read_json(path)
         self.assertEqual(code, 0)
         self.assertIn(OURS_HOOK, hook_commands(settings))
         self.assertIn(OURS_INJECT, hook_commands(settings))
         self.assertFalse(tmp.exists())
 
     def test_a_directory_where_the_settings_temp_file_goes_fails_cleanly_and_changes_nothing(self):
-        home = make_home()
-        path = home / '.claude' / 'settings.json'
-        write(path, json.dumps(OLD, indent=2) + '\n')
+        home, path, _ = home_with()
         before = path.read_bytes()
         (home / '.claude' / 'settings.json.tmp').mkdir()
         with home_env(home):
@@ -279,7 +263,7 @@ class InstallTest(unittest.TestCase):
         write(home / '.claude' / 'commands', 'not a folder')
         with home_env(home):
             code, out = printed(setup_cmds.install)
-            settings = json.loads((home / '.claude' / 'settings.json').read_text(encoding='utf-8'))
+            settings = read_json(home / '.claude' / 'settings.json')
         self.assertEqual(code, 1)
         self.assertIn('Cannot write', out)
         self.assertIn('hook changes above were made', out)
@@ -288,22 +272,18 @@ class InstallTest(unittest.TestCase):
 
 class UninstallTest(unittest.TestCase):
     def test_uninstall_after_install_removes_our_hooks_and_the_command(self):
-        home = make_home()
-        path = home / '.claude' / 'settings.json'
-        write(path, json.dumps(OLD, indent=2) + '\n')
+        home, path, _ = home_with()
         with home_env(home):
             printed(setup_cmds.install)
             code, _ = printed(setup_cmds.uninstall)
-            settings = json.loads(path.read_text(encoding='utf-8'))
+            settings = read_json(path)
         self.assertEqual(code, 0)
         self.assertEqual(hook_commands(settings), [OTHER])
         self.assertFalse(any('finding_viewer.py' in c for c in hook_commands(settings)))
         self.assertFalse((home / '.claude' / 'commands' / 'findings.md').exists())
 
     def test_uninstall_twice_prints_nothing_to_remove_and_leaves_settings_alone(self):
-        home = make_home()
-        path = home / '.claude' / 'settings.json'
-        write(path, json.dumps(OLD, indent=2) + '\n')
+        home, path, _ = home_with()
         with home_env(home):
             printed(setup_cmds.install)
             printed(setup_cmds.uninstall)
@@ -332,24 +312,20 @@ class UninstallTest(unittest.TestCase):
         self.assertEqual(cmd.read_text(encoding='utf-8'), 'my own command')
 
     def test_uninstall_removes_two_of_our_hooks_from_one_group_and_keeps_the_rest(self):
-        home = make_home()
         settings = {'hooks': {'Stop': [{'hooks': [
             {'type': 'command', 'command': OTHER},
             {'type': 'command', 'command': OURS_HOOK, 'timeout': 15},
             {'type': 'command', 'command': '/old/finding_viewer.py hook', 'timeout': 15},
         ]}]}}
-        path = home / '.claude' / 'settings.json'
-        write(path, json.dumps(settings, indent=2) + '\n')
+        home, path, _ = home_with(settings)
         with home_env(home):
             code, _ = printed(setup_cmds.uninstall)
-            after = json.loads(path.read_text(encoding='utf-8'))
+            after = read_json(path)
         self.assertEqual(code, 0)
         self.assertEqual(after['hooks'], {'Stop': [{'hooks': [{'type': 'command', 'command': OTHER}]}]})
 
     def test_a_directory_where_the_settings_temp_file_goes_fails_cleanly_on_uninstall(self):
-        home = make_home()
-        path = home / '.claude' / 'settings.json'
-        write(path, json.dumps(OLD, indent=2) + '\n')
+        home, path, _ = home_with()
         with home_env(home):
             printed(setup_cmds.install)
             before = path.read_bytes()
@@ -361,34 +337,24 @@ class UninstallTest(unittest.TestCase):
 
 
 class CheckHooksTest(unittest.TestCase):
-    def test_plugin_and_manual_hooks_together_warn(self):
-        manual = {'hook': [OURS_HOOK], 'inject': [OURS_INJECT]}
-        self.assertEqual(setup_cmds.check_hooks(manual, True)[:2], ('WARN', 'hooks'))
-
-    def test_plugin_only_passes(self):
-        self.assertEqual(setup_cmds.check_hooks({'hook': [], 'inject': []}, True)[0], 'PASS')
-
-    def test_nothing_registered_fails(self):
-        self.assertEqual(setup_cmds.check_hooks({'hook': [], 'inject': []}, False)[0], 'FAIL')
-
-    def test_only_the_stop_hook_fails_and_names_the_missing_one(self):
-        status, _, detail = setup_cmds.check_hooks({'hook': [OURS_HOOK], 'inject': []}, False)
-        self.assertEqual(status, 'FAIL')
-        self.assertIn('UserPromptSubmit', detail)
-
-    def test_both_hooks_of_this_copy_pass(self):
-        manual = {'hook': [OURS_HOOK], 'inject': [OURS_INJECT]}
-        self.assertEqual(setup_cmds.check_hooks(manual, False)[:2], ('PASS', 'hooks'))
-
-    def test_a_hook_of_a_missing_script_fails(self):
-        manual = {'hook': ['python3 /nonexistent/finding_viewer.py hook'], 'inject': [OURS_INJECT]}
-        self.assertEqual(setup_cmds.check_hooks(manual, False)[0], 'FAIL')
-
-    def test_a_hook_of_another_existing_copy_warns(self):
+    def test_the_verdict_on_the_registered_hooks(self):
         other = make_home() / 'old' / 'finding_viewer.py'
         write(other, '')
-        manual = {'hook': [f'python3 {other} hook'], 'inject': [OURS_INJECT]}
-        self.assertEqual(setup_cmds.check_hooks(manual, False)[0], 'WARN')
+        cases = [  # (case, Stop commands, UserPromptSubmit commands, plugin enabled, status, what the detail names)
+            ('plugin and manual hooks together', [OURS_HOOK], [OURS_INJECT], True, 'WARN', ''),
+            ('the plugin only', [], [], True, 'PASS', ''),
+            ('nothing registered', [], [], False, 'FAIL', ''),
+            ('only the Stop hook', [OURS_HOOK], [], False, 'FAIL', 'UserPromptSubmit'),
+            ('both hooks of this copy', [OURS_HOOK], [OURS_INJECT], False, 'PASS', ''),
+            ('a hook of a missing script', ['python3 /nonexistent/finding_viewer.py hook'], [OURS_INJECT], False,
+             'FAIL', ''),
+            ('a hook of another existing copy', [f'python3 {other} hook'], [OURS_INJECT], False, 'WARN', ''),
+        ]
+        for case, stop, inject, plugin, status, names in cases:
+            with self.subTest(case):
+                got, check, detail = setup_cmds.check_hooks({'hook': stop, 'inject': inject}, plugin)
+                self.assertEqual((got, check), (status, 'hooks'))
+                self.assertIn(names, detail)
 
 
 class ScriptOfTest(unittest.TestCase):
@@ -509,20 +475,18 @@ class CheckGhTest(unittest.TestCase):
 
 
 class PluginTest(unittest.TestCase):
-    def test_the_plugin_data_variable_alone_makes_this_a_plugin(self):
+    def test_the_plugin_data_variable_decides_whether_this_is_a_plugin(self):
         with support.env(CLAUDE_PLUGIN_ROOT=None, CLAUDE_PLUGIN_DATA='/x'):
             self.assertTrue(setup_cmds.in_plugin())
-
-    def test_without_either_plugin_variable_this_is_not_a_plugin(self):
         with support.env(CLAUDE_PLUGIN_ROOT=None, CLAUDE_PLUGIN_DATA=None):
             self.assertFalse(setup_cmds.in_plugin())
 
-    def test_an_enabled_plugin_from_any_marketplace_counts(self):
-        self.assertTrue(setup_cmds.plugin_enabled({'enabledPlugins': {'a-bit-human-review@x': True}}))
-
-    def test_a_disabled_plugin_or_another_plugin_does_not_count(self):
-        self.assertFalse(setup_cmds.plugin_enabled({'enabledPlugins': {'a-bit-human-review@x': False}}))
-        self.assertFalse(setup_cmds.plugin_enabled({'enabledPlugins': {'other-plugin@x': True}}))
+    def test_only_this_plugin_enabled_counts(self):
+        for case, name, enabled, counts in (('from any marketplace', 'a-bit-human-review@x', True, True),
+                                            ('disabled', 'a-bit-human-review@x', False, False),
+                                            ('another plugin', 'other-plugin@x', True, False)):
+            with self.subTest(case):
+                self.assertIs(bool(setup_cmds.plugin_enabled({'enabledPlugins': {name: enabled}})), counts)
 
 
 class DoctorUnreadableSettingsTest(unittest.TestCase):

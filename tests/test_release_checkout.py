@@ -24,7 +24,8 @@ import reviews
 import rereview
 import store
 import triage
-from test_review_checkout import B, Repo, commit, git, head_ref, log_text, rev
+from support import git
+from test_review_checkout import B, Repo, commit, head_ref, log_text, rev
 from test_server import ServerTestCase, request
 
 _n = itertools.count()
@@ -74,31 +75,23 @@ class FinishedTests(unittest.TestCase):
         support.write_page(page, support.sample_page(page, ref=self.REF, **fields))
         return page
 
-    def test_posted_at_the_current_commit_and_told(self):
-        page = self.page('posted-told')
-        posted(page, self.REF)
-        self.assertTrue(reviews.finished(page))
-
-    def test_posted_but_not_told_yet(self):
-        page = self.page('posted-telling')
-        posted(page, self.REF, told=False)
-        self.assertFalse(reviews.finished(page))
-
-    def test_posted_at_an_older_commit(self):
-        page = self.page('posted-older')
-        posted(page, 'e5' * 20)
-        decide(page, C1='post', W1='skip')
-        self.assertFalse(reviews.finished(page))
-
-    def test_every_open_finding_marked_dont_post(self):
-        page = self.page('all-skip')
-        decide(page, C1='skip', W1='skip')
-        self.assertTrue(reviews.finished(page))
-
-    def test_one_finding_undecided(self):
-        page = self.page('one-open')
-        decide(page, C1='skip')
-        self.assertFalse(reviews.finished(page))
+    def test_what_was_posted_and_decided(self):
+        dont_post = {'C1': 'skip', 'W1': 'skip'}
+        cases = [  # (case, posted at commit, the session told, decisions, finished)
+            ('posted at the current commit and told', self.REF, True, {}, True),
+            ('posted but not told yet', self.REF, False, {}, False),
+            ('posted at an older commit', 'e5' * 20, True, {'C1': 'post', 'W1': 'skip'}, False),
+            ("every open finding marked Don't post", None, False, dont_post, True),
+            ('one finding undecided', None, False, {'C1': 'skip'}, False),
+        ]
+        for n, (case, at, told, decisions, finished) in enumerate(cases):
+            with self.subTest(case):
+                page = self.page(f'outcome-{n}')
+                if at:
+                    posted(page, at, told)
+                if decisions:
+                    decide(page, **decisions)
+                self.assertIs(reviews.finished(page), finished)
 
     def test_a_finding_a_re_review_fixed_does_not_count(self):
         data = support.sample_page('x', ref=self.REF)

@@ -1,6 +1,5 @@
 import support  # noqa: F401  first: points the tool at a scratch environment before it is imported
 
-import subprocess
 import unittest
 
 import freshness as fr
@@ -17,39 +16,22 @@ def u0_changed():
 class ParsePatchTest(unittest.TestCase):
     """render.parse_patch on tests/fixtures/pr.diff."""
 
-    def setUp(self):
-        self.parsed = render.parse_patch(support.fixture_text('pr.diff'))
-
-    def test_whole_result(self):
-        self.assertEqual(self.parsed, {
+    def test_the_fixture_patch(self):
+        parsed = render.parse_patch(support.fixture_text('pr.diff'))
+        new = 'src/app/new_module.py'
+        self.assertEqual(parsed, {
             BILLING: ([11, 12], {10: 1, 41: 1}, [[10, 14], [41, 42]]),
-            'src/app/new_module.py': ([1, 2, 3], {}, [[1, 3]]),
+            new: ([1, 2, 3], {}, [[1, 3]]),
         })
-
-    def test_added_lines_of_a_modified_file(self):
-        self.assertEqual(self.parsed[BILLING][0], [11, 12])
-
-    def test_removed_lines_map_to_the_new_line_before_them(self):
-        # The removed 'for item' sits after new line 10, the removed 'rounded' after new line 41.
-        self.assertEqual(self.parsed[BILLING][1], {10: 1, 41: 1})
-
-    def test_hunk_ranges_include_context_lines(self):
-        self.assertEqual(self.parsed[BILLING][2], [[10, 14], [41, 42]])
-
-    def test_new_file_lines_are_all_added(self):
-        self.assertEqual(self.parsed['src/app/new_module.py'][0], [1, 2, 3])
-
-    def test_new_file_has_no_removed_lines(self):
-        self.assertEqual(self.parsed['src/app/new_module.py'][1], {})
-
-    def test_new_file_hunk_range(self):
-        self.assertEqual(self.parsed['src/app/new_module.py'][2], [[1, 3]])
-
-    def test_deleted_file_is_absent(self):
-        self.assertNotIn('src/app/old.py', self.parsed)
-
-    def test_only_the_modified_and_new_files_are_listed(self):
-        self.assertEqual(sorted(self.parsed), [BILLING, 'src/app/new_module.py'])
+        self.assertEqual(parsed[BILLING][0], [11, 12])  # the added lines of a modified file
+        # A removed line maps to the new line before it: 'for item' after line 10, 'rounded' after line 41.
+        self.assertEqual(parsed[BILLING][1], {10: 1, 41: 1})
+        self.assertEqual(parsed[BILLING][2], [[10, 14], [41, 42]])  # hunk ranges include context lines
+        self.assertEqual(parsed[new][0], [1, 2, 3])  # every line of a new file is added
+        self.assertEqual(parsed[new][1], {})
+        self.assertEqual(parsed[new][2], [[1, 3]])
+        self.assertNotIn('src/app/old.py', parsed)  # a deleted file
+        self.assertEqual(sorted(parsed), [BILLING, new])
 
     def test_empty_patch_has_no_files(self):
         self.assertEqual(render.parse_patch(''), {})
@@ -58,33 +40,26 @@ class ParsePatchTest(unittest.TestCase):
 class OldSideHunksTest(unittest.TestCase):
     """freshness.old_side_hunks on tests/fixtures/u0.diff, a git diff -U0 -M output."""
 
-    def setUp(self):
-        self.changed = u0_changed()
-
-    def test_modified_file_has_an_insertion_and_a_replaced_block(self):
-        self.assertEqual(self.changed[BILLING], {
-            'ranges': [(5, 0), (20, 3)], 'new': [(6, 2), (22, 1)], 'deleted': False})
-
-    def test_sql_comment_lines_are_not_taken_for_file_headers(self):
-        # The removed '-- old fee comment' reads '--- old fee comment' inside the hunk; it must not start a file.
-        self.assertEqual(self.changed['db/migrations/0042_fees.sql'], {
-            'ranges': [(3, 2)], 'new': [(3, 0)], 'deleted': False})
-
-    def test_files_after_the_sql_hunk_are_still_read(self):
-        self.assertEqual(sorted(self.changed), sorted([
-            BILLING, 'db/migrations/0042_fees.sql', 'src/app/legacy.py', 'src/app/gone.py',
-            'src/app/factura_número.py']))
-
-    def test_pure_rename_has_no_hunks_and_its_new_path(self):
-        self.assertEqual(self.changed['src/app/legacy.py'], {
-            'ranges': [], 'new': [], 'deleted': False, 'to': 'src/app/modern.py'})
-
-    def test_deleted_file_is_marked_deleted_with_its_old_range(self):
-        self.assertEqual(self.changed['src/app/gone.py'], {'ranges': [(1, 2)], 'new': [(0, 0)], 'deleted': True})
-
-    def test_non_ascii_path_is_kept_as_written(self):
-        self.assertEqual(self.changed['src/app/factura_número.py'], {
-            'ranges': [(7, 1)], 'new': [(7, 1)], 'deleted': False})
+    def test_each_file_of_the_fixture_patch(self):
+        changed = u0_changed()
+        cases = [  # (case, path, its hunks)
+            ('an insertion and a replaced block', BILLING,
+             {'ranges': [(5, 0), (20, 3)], 'new': [(6, 2), (22, 1)], 'deleted': False}),
+            # The removed '-- old fee comment' reads '--- old fee comment' inside the hunk; it must not start a file.
+            ('SQL comment lines are not file headers', 'db/migrations/0042_fees.sql',
+             {'ranges': [(3, 2)], 'new': [(3, 0)], 'deleted': False}),
+            ('a pure rename has no hunks and its new path', 'src/app/legacy.py',
+             {'ranges': [], 'new': [], 'deleted': False, 'to': 'src/app/modern.py'}),
+            ('a deleted file with its old range', 'src/app/gone.py',
+             {'ranges': [(1, 2)], 'new': [(0, 0)], 'deleted': True}),
+            ('a non-ASCII path is kept as written', 'src/app/factura_número.py',
+             {'ranges': [(7, 1)], 'new': [(7, 1)], 'deleted': False}),
+        ]
+        for case, path, expected in cases:
+            with self.subTest(case):
+                self.assertEqual(changed[path], expected)
+        # The files after the SQL hunk are still read.
+        self.assertEqual(sorted(changed), sorted(path for _case, path, _expected in cases))
 
     def test_empty_patch_has_no_files(self):
         self.assertEqual(fr.old_side_hunks(''), {})
@@ -93,85 +68,48 @@ class OldSideHunksTest(unittest.TestCase):
 class MapLineTest(unittest.TestCase):
     """freshness.map_line with the u0.diff hunks: where a reviewed line sits at the new head."""
 
-    def setUp(self):
-        self.changed = u0_changed()
-
-    def test_line_above_every_change_is_unchanged(self):
-        self.assertEqual(fr.map_line(self.changed, BILLING, 3), (BILLING, 3))
-
-    def test_insertion_after_a_line_does_not_move_that_line(self):
-        # The insertion sits after old line 5, so line 5 itself stays where it is.
-        self.assertEqual(fr.map_line(self.changed, BILLING, 5), (BILLING, 5))
-
-    def test_line_below_an_insertion_moves_down_by_the_inserted_count(self):
-        self.assertEqual(fr.map_line(self.changed, BILLING, 6), (BILLING, 8))
-
-    def test_line_inside_a_replaced_block_maps_to_none(self):
-        self.assertIsNone(fr.map_line(self.changed, BILLING, 21))
-
-    def test_first_line_of_a_replaced_block_maps_to_none(self):
-        self.assertIsNone(fr.map_line(self.changed, BILLING, 20))
-
-    def test_last_line_of_a_replaced_block_maps_to_none(self):
-        self.assertIsNone(fr.map_line(self.changed, BILLING, 22))
-
-    def test_insertion_and_replacement_above_net_out(self):
-        # +2 from the insertion, then the block of 3 became 1 line: -2 in total.
-        self.assertEqual(fr.map_line(self.changed, BILLING, 30), (BILLING, 30))
-
-    def test_renamed_file_follows_its_new_path(self):
-        self.assertEqual(fr.map_line(self.changed, 'src/app/legacy.py', 9), ('src/app/modern.py', 9))
-
-    def test_deleted_file_maps_to_none(self):
-        self.assertIsNone(fr.map_line(self.changed, 'src/app/gone.py', 1))
-
-    def test_file_not_in_the_diff_is_unchanged(self):
-        self.assertEqual(fr.map_line(self.changed, 'src/app/untouched.py', 4), ('src/app/untouched.py', 4))
-
-    def test_line_after_removed_sql_comments_moves_up_by_two(self):
-        self.assertEqual(fr.map_line(self.changed, 'db/migrations/0042_fees.sql', 10),
-                         ('db/migrations/0042_fees.sql', 8))
-
-    def test_removed_sql_comment_line_maps_to_none(self):
-        self.assertIsNone(fr.map_line(self.changed, 'db/migrations/0042_fees.sql', 3))
-
-    def test_removed_line_in_non_ascii_path_maps_to_none(self):
-        self.assertIsNone(fr.map_line(self.changed, 'src/app/factura_número.py', 7))
-
-    def test_line_after_replaced_line_in_non_ascii_path_is_unchanged(self):
-        self.assertEqual(fr.map_line(self.changed, 'src/app/factura_número.py', 8),
-                         ('src/app/factura_número.py', 8))
+    def test_where_a_reviewed_line_moves(self):
+        changed = u0_changed()
+        sql, accented, same = 'db/migrations/0042_fees.sql', 'src/app/factura_número.py', 'src/app/untouched.py'
+        cases = [  # (case, path, old line, (new path, new line) or None)
+            ('above every change', BILLING, 3, (BILLING, 3)),
+            ('an insertion after a line does not move it', BILLING, 5, (BILLING, 5)),
+            ('below an insertion moves down', BILLING, 6, (BILLING, 8)),
+            ('first line of a replaced block', BILLING, 20, None),
+            ('inside a replaced block', BILLING, 21, None),
+            ('last line of a replaced block', BILLING, 22, None),
+            ('+2 inserted and 3 lines made 1 net out', BILLING, 30, (BILLING, 30)),
+            ('a renamed file follows its new path', 'src/app/legacy.py', 9, ('src/app/modern.py', 9)),
+            ('a deleted file', 'src/app/gone.py', 1, None),
+            ('a file not in the diff', same, 4, (same, 4)),
+            ('after removed SQL comments moves up by two', sql, 10, (sql, 8)),
+            ('a removed SQL comment line', sql, 3, None),
+            ('a removed line of a non-ASCII path', accented, 7, None),
+            ('after a replaced line of a non-ASCII path', accented, 8, (accented, 8)),
+        ]
+        for case, path, line, expected in cases:
+            with self.subTest(case):
+                self.assertEqual(fr.map_line(changed, path, line), expected)
 
 
 class HitsTest(unittest.TestCase):
     """freshness.hits: whether old lines start..end overlap a changed range of billing.py."""
 
-    def setUp(self):
-        self.ranges = u0_changed()[BILLING]['ranges']
-
-    def test_span_before_the_insertion_does_not_hit(self):
-        self.assertIs(fr.hits(self.ranges, 1, 4), False)
-
-    def test_insertion_between_start_and_end_hits(self):
-        self.assertIs(fr.hits(self.ranges, 5, 6), True)
-
-    def test_insertion_below_the_span_end_does_not_hit(self):
-        self.assertIs(fr.hits(self.ranges, 4, 5), False)
-
-    def test_span_after_the_insertion_does_not_hit(self):
-        self.assertIs(fr.hits(self.ranges, 6, 7), False)
-
-    def test_span_on_the_middle_line_of_the_replaced_block_hits(self):
-        self.assertIs(fr.hits(self.ranges, 21, 21), True)
-
-    def test_span_on_the_last_line_of_the_replaced_block_hits(self):
-        self.assertIs(fr.hits(self.ranges, 22, 22), True)
-
-    def test_span_on_the_first_line_of_the_replaced_block_hits(self):
-        self.assertIs(fr.hits(self.ranges, 20, 20), True)
-
-    def test_span_after_the_replaced_block_does_not_hit(self):
-        self.assertIs(fr.hits(self.ranges, 23, 30), False)
+    def test_which_spans_hit_a_changed_range(self):
+        ranges = u0_changed()[BILLING]['ranges']
+        cases = [  # (case, start, end, hits)
+            ('before the insertion', 1, 4, False),
+            ('insertion between start and end', 5, 6, True),
+            ('insertion below the span end', 4, 5, False),
+            ('after the insertion', 6, 7, False),
+            ('first line of the replaced block', 20, 20, True),
+            ('middle line of the replaced block', 21, 21, True),
+            ('last line of the replaced block', 22, 22, True),
+            ('after the replaced block', 23, 30, False),
+        ]
+        for case, start, end, expected in cases:
+            with self.subTest(case):
+                self.assertIs(fr.hits(ranges, start, end), expected)
 
 
 def patch_of(old: str, new: str, hunk: str) -> str:
@@ -259,20 +197,16 @@ class LineBreakTest(unittest.TestCase):
 class RealRepoTest(unittest.TestCase):
     """load_file and the branch check on what git itself writes."""
 
-    def git(self, *args: str) -> str:
-        return subprocess.run(['git', '-C', str(self.root), '-c', 'user.name=t', '-c', 'user.email=t@t', *args],
-                              capture_output=True, encoding='utf-8', check=True).stdout.strip()
-
     def commit(self, text: str, message: str) -> str:
         (self.root / 'café.py').write_text(text, encoding='utf-8')
-        self.git('add', '-A')
-        self.git('commit', '-q', '-m', message)
-        return self.git('rev-parse', 'HEAD')
+        support.git(self.root, 'add', '-A')
+        support.git(self.root, 'commit', '-q', '-m', message)
+        return support.git(self.root, 'rev-parse', 'HEAD')
 
     def test_non_ascii_file_and_a_subject_with_a_line_separator(self):
         self.root = support.SCRATCH / 'repo-patch'
         self.root.mkdir()
-        self.git('init', '-q', '-b', 'main')
+        support.git(self.root, 'init', '-q', '-b', 'main')
         base = self.commit('one\ntwo\n', 'base')
         head = self.commit('one\nnew\ntwo\n', 'first\u2028second\x0cthird')
 

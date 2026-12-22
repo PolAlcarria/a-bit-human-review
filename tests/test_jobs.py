@@ -97,56 +97,42 @@ class JobWorkerTests(unittest.TestCase):
         self.assertEqual(shutil.which('claude'), str(support.STUBS / 'claude'))
         self.assertEqual(shutil.which('gh'), str(support.STUBS / 'gh'))
 
-    def test_chat_reply_records_the_claude_session(self):
-        th = self.reply(self.page('jobs-chat-session'))
+    def test_a_chat_reply_from_the_stub_is_kept_in_the_thread_and_on_disk(self):
+        page = self.page('jobs-chat')
+        th = self.reply(page)
         self.assertEqual(th['claude_session'], 'stub-session-0001')
-
-    def test_chat_thread_keeps_the_user_message_first(self):
-        th = self.reply(self.page('jobs-chat-user'))
-        self.assertEqual(th['messages'][0]['role'], 'user')
+        self.assertEqual(th['messages'][0]['role'], 'user')  # the user's message stays first
         self.assertEqual(th['messages'][0]['text'], 'Why is this critical?')
-
-    def test_chat_reply_text_steps_and_model_come_from_the_stub(self):
-        last = self.reply(self.page('jobs-chat-text'))['messages'][-1]
+        last = th['messages'][-1]
         self.assertEqual(last['role'], 'claude')
         self.assertEqual(last['text'], 'Stub reply.')
         self.assertEqual(last['steps'], ['Reading billing.py'])
         self.assertIs(last['error'], False)
         self.assertEqual(last['model'], 'stub-model')
-
-    def test_chat_reply_carries_cost_and_context_tokens(self):
-        last = self.reply(self.page('jobs-chat-cost'))['messages'][-1]
         self.assertEqual(last['cost'], 0.0123)
         self.assertEqual(last['context_tokens'], 120)
-
-    def test_chat_reply_is_saved_in_the_page_chat_file(self):
-        page = self.page('jobs-chat-file')
-        self.reply(page)
         saved = json.loads((support.OUT / page / 'chat.json').read_text(encoding='utf-8'))['threads']['C1']
         self.assertEqual(saved['messages'][-1]['text'], 'Stub reply.')
         self.assertEqual(saved['claude_session'], 'stub-session-0001')
 
-    def test_draft_start_answers_drafting_with_a_pid(self):
-        code, st = self.start_draft(self.page('jobs-draft-start'), STUB_CLAUDE_SLEEP='30')
-        self.assertEqual(code, 202)
-        self.assertEqual(st['status'], 'drafting')
-        self.assertIsInstance(st['pid'], int)
-
-    def test_draft_ends_ready_with_the_stub_fork(self):
-        st = self.ready_draft(self.page('jobs-draft-ready'))
+    def test_a_draft_ends_ready_with_the_review_of_the_structured_output(self):
+        page = self.page('jobs-draft-ready')
+        st = self.ready_draft(page)
         self.assertEqual(st['status'], 'ready')
         self.assertEqual(st['fork'], 'stub-session-0001')
         self.assertEqual(st['steps'], ['Reading billing.py'])
-
-    def test_draft_review_is_built_from_the_structured_output(self):
-        self.assertEqual(self.ready_draft(self.page('jobs-draft-review'))['review'], EXPECTED_REVIEW)
-
-    def test_draft_state_is_saved_in_the_page_drafts_file(self):
-        page = self.page('jobs-draft-file')
-        self.ready_draft(page)
+        self.assertEqual(st['review'], EXPECTED_REVIEW)
+        self.assertEqual(st['usage'], {'context': 'fresh', 'tokens_read': 120, 'cached': 0, 'output_tokens': 30,
+                                       'cost_usd': 0.0123})
         saved = json.loads((support.OUT / page / 'drafts.json').read_text(encoding='utf-8'))
         self.assertEqual(saved['status'], 'ready')
         self.assertEqual(saved['review'], EXPECTED_REVIEW)
+        # By default it runs in a fresh session, within its turn limit.
+        args = self.args_of(page)
+        self.assertNotIn('--resume', args)
+        self.assertNotIn('--fork-session', args)
+        self.assertEqual(args[args.index('--max-turns') + 1], '40')
+        self.assertEqual((st['context'], st['status']), ('fresh', 'ready'))
 
     def args_of(self, page):
         return json.loads((support.SCRATCH / f'{page}-args.jsonl').read_text(encoding='utf-8').splitlines()[0])
@@ -159,20 +145,6 @@ class JobWorkerTests(unittest.TestCase):
         self.assertEqual(args[args.index('--resume') + 1], 'sess-0001-aaaa')
         self.assertIn('--fork-session', args)
         self.assertEqual(st['context'], 'fork')
-
-    def test_draft_by_default_runs_in_a_fresh_session_within_its_turn_limit(self):
-        page = self.page('jobs-draft-fresh')
-        st = self.ready_draft(page)
-        args = self.args_of(page)
-        self.assertNotIn('--resume', args)
-        self.assertNotIn('--fork-session', args)
-        self.assertEqual(args[args.index('--max-turns') + 1], '40')
-        self.assertEqual((st['context'], st['status']), ('fresh', 'ready'))
-
-    def test_a_draft_keeps_what_it_read_and_cost(self):
-        st = self.ready_draft(self.page('jobs-draft-usage'))
-        self.assertEqual(st['usage'], {'context': 'fresh', 'tokens_read': 120, 'cached': 0, 'output_tokens': 30,
-                                       'cost_usd': 0.0123})
 
     def test_the_page_button_can_ask_for_a_fork_whatever_the_setting(self):
         page = self.page('jobs-draft-chosen')
@@ -190,83 +162,47 @@ class JobWorkerTests(unittest.TestCase):
         st = self.ready_draft(name)
         self.assertEqual((st['status'], st['review_session']), ('ready', 'sess-gone-0000'))
 
-    def test_stop_answers_stopped_true(self):
-        page = self.page('jobs-draft-stop-answer')
-        self.start_draft(page, STUB_CLAUDE_SLEEP='30')
+    def test_a_running_draft_can_be_stopped(self):
+        page = self.page('jobs-draft-stop')
+        code, st = self.start_draft(page, STUB_CLAUDE_SLEEP='30')
+        self.assertEqual(code, 202)
+        self.assertEqual(st['status'], 'drafting')
+        self.assertIsInstance(st['pid'], int)
+        pid = st['pid']
         support.wait_for(lambda: stepped_draft(page))
         self.assertEqual(draft.stop(page), (200, {'ok': True, 'stopped': True}))
-
-    def test_stopped_draft_is_recorded_as_failed_and_stopped(self):
-        page = self.page('jobs-draft-stop-state')
-        self.start_draft(page, STUB_CLAUDE_SLEEP='30')
-        support.wait_for(lambda: stepped_draft(page))
-        draft.stop(page)
         st = draft.state(page)
         self.assertEqual(st['status'], 'failed')
         self.assertIs(st['stopped'], True)
         self.assertEqual(st['error'], 'Stopped by you.')
-
-    def test_stopped_draft_shows_as_stopped_in_the_panel(self):
-        page = self.page('jobs-draft-stop-panel')
-        self.start_draft(page, STUB_CLAUDE_SLEEP='30')
-        support.wait_for(lambda: stepped_draft(page))
-        draft.stop(page)
-        self.assertEqual(draft.activity(draft.state(page))[0]['state'], 'stopped')
-
-    def test_stop_ends_the_worker_process(self):
-        page = self.page('jobs-draft-stop-process')
-        _, st = self.start_draft(page, STUB_CLAUDE_SLEEP='30')
-        pid = st['pid']
-        support.wait_for(lambda: stepped_draft(page))
-        draft.stop(page)
+        self.assertEqual(draft.activity(st)[0]['state'], 'stopped')  # as the panel shows it
         support.wait_for(lambda: not jobs.alive(pid))
         self.assertIs(jobs.alive(pid), False)
 
-    def test_dead_worker_still_says_drafting_until_the_next_read(self):
-        page = self.page('jobs-draft-dead-disk')
-        self.kill_draft(page)
-        on_disk = json.loads((support.OUT / page / 'drafts.json').read_text(encoding='utf-8'))
-        self.assertEqual(on_disk['status'], 'drafting')
-
-    def test_dead_worker_reads_as_failed_on_the_next_state_read(self):
-        page = self.page('jobs-draft-dead-read')
-        self.kill_draft(page)
-        self.assertEqual(draft.state(page)['status'], 'failed')
-        on_disk = json.loads((support.OUT / page / 'drafts.json').read_text(encoding='utf-8'))
-        self.assertEqual(on_disk['status'], 'failed')
-
-    def test_dead_worker_error_names_its_pid(self):
-        page = self.page('jobs-draft-dead-error')
+    def test_a_dead_worker_reads_as_failed_on_the_next_state_read(self):
+        page = self.page('jobs-draft-dead')
         pid = self.kill_draft(page)
-        self.assertEqual(draft.state(page)['error'], f'The drafting process stopped (pid {pid}).')
-
-    def test_dead_worker_shows_as_failed_in_the_panel(self):
-        page = self.page('jobs-draft-dead-panel')
-        self.kill_draft(page)
-        self.assertEqual(draft.activity(draft.state(page))[0]['state'], 'failed')
+        drafts = support.OUT / page / 'drafts.json'
+        self.assertEqual(json.loads(drafts.read_text(encoding='utf-8'))['status'], 'drafting')  # not read yet
+        st = draft.state(page)
+        self.assertEqual(st['status'], 'failed')
+        self.assertEqual(json.loads(drafts.read_text(encoding='utf-8'))['status'], 'failed')
+        self.assertEqual(st['error'], f'The drafting process stopped (pid {pid}).')
+        self.assertEqual(draft.activity(st)[0]['state'], 'failed')  # as the panel shows it
 
     def test_viewer_login_comes_from_gh_api_user(self):
         self.assertEqual(freshness.viewer_login(), 'stub-reviewer')
 
-    def test_behind_pr_lists_the_commits_after_the_reviewed_one(self):
+    def test_a_pr_behind_reads_its_new_commits_and_my_review(self):
         r = self.check_pr()
         self.assertEqual(r['status'], 'behind')
         self.assertEqual(r['state'], 'OPEN')
         self.assertEqual(r['head'], C)
-        self.assertEqual([c['sha'] for c in r['new_commits']], [B, C])
-
-    def test_new_commit_names_its_author_and_url(self):
-        r = self.check_pr()
+        self.assertEqual([c['sha'] for c in r['new_commits']], [B, C])  # the commits after the reviewed one
         self.assertEqual(r['new_commits'][1]['author'], 'Dev One')
         self.assertEqual(r['new_commits'][0]['url'], f'https://github.com/acme/billing/pull/4242/commits/{B}')
-
-    def test_my_standing_review_is_read_from_the_pr(self):
-        self.assertEqual(self.check_pr()['mine'], {
-            'state': 'CHANGES_REQUESTED', 'at': '2026-10-18T12:00:00Z', 'commit': A, 'new_since': 2,
-            'covers_head': False})
-
-    def test_open_pr_with_changes_is_not_done_and_has_a_compare_url(self):
-        r = self.check_pr()
+        self.assertEqual(r['mine'], {'state': 'CHANGES_REQUESTED', 'at': '2026-10-18T12:00:00Z', 'commit': A,
+                                     'new_since': 2, 'covers_head': False})
         self.assertIs(r['done'], False)
         self.assertEqual(r['compare_url'], f'https://github.com/acme/billing/compare/{A}...{C}')
 

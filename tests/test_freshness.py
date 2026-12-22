@@ -6,7 +6,8 @@ import json
 import unittest
 
 import freshness
-from test_review_checkout import commit, git
+from support import git
+from test_review_checkout import commit
 
 GITHUB = 'https://github.com/acme/billing'
 

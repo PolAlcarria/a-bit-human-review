@@ -13,18 +13,10 @@ from pathlib import Path
 import paths
 import render
 import store
+from support import git
 
 B = 'feat/rounding'
 _n = itertools.count()
-GIT_ENV = {**os.environ, 'GIT_AUTHOR_NAME': 't', 'GIT_AUTHOR_EMAIL': 't@t', 'GIT_COMMITTER_NAME': 't',
-           'GIT_COMMITTER_EMAIL': 't@t'}
-
-
-def git(cwd, *args: str) -> str:
-    r = subprocess.run(['git', '-C', str(cwd), *args], capture_output=True, text=True, env=GIT_ENV)
-    if r.returncode:
-        raise AssertionError(f'git {" ".join(args)} failed: {r.stderr}')
-    return r.stdout.strip()
 
 
 def commit(cwd, msg: str) -> str:

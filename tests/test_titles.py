@@ -9,48 +9,44 @@ import titles
 
 
 class CodeTitleTest(unittest.TestCase):
-    def test_a_pr_wins_over_branch_and_commit(self):
-        self.assertEqual(titles.code_title(pr=42, branch='feat', commit='1a2b3c4d5e'), 'Code review · PR #42')
-
-    def test_a_pinned_commit_wins_over_the_branch(self):
-        self.assertEqual(titles.code_title(branch='feat', commit='1a2b3c4d5e6f'), 'Code review · commit 1a2b3c4d')
-
-    def test_the_branch(self):
-        self.assertEqual(titles.code_title(branch='feature/rounding'), 'Code review · feature/rounding')
-
-    def test_detached_head_or_no_repo_falls_back_to_the_folder(self):
-        self.assertEqual(titles.code_title(branch='HEAD', fallback='billing'), 'Code review · billing')
-        self.assertEqual(titles.code_title(branch='', fallback=''), 'Code review · working tree')
+    def test_what_a_code_review_is_named_after(self):
+        cases = [  # (case, arguments, what follows 'Code review · ')
+            ('a PR wins over branch and commit', {'pr': 42, 'branch': 'feat', 'commit': '1a2b3c4d5e'}, 'PR #42'),
+            ('a pinned commit wins over the branch', {'branch': 'feat', 'commit': '1a2b3c4d5e6f'}, 'commit 1a2b3c4d'),
+            ('the branch', {'branch': 'feature/rounding'}, 'feature/rounding'),
+            ('a detached head falls back to the folder', {'branch': 'HEAD', 'fallback': 'billing'}, 'billing'),
+            ('no repository and no folder', {'branch': '', 'fallback': ''}, 'working tree'),
+        ]
+        for case, arguments, name in cases:
+            with self.subTest(case):
+                self.assertEqual(titles.code_title(**arguments), f'Code review · {name}')
 
 
 class DiffTitleTest(unittest.TestCase):
-    def test_the_branch(self):
+    def test_the_branch_or_on_a_detached_head_the_commit(self):
         self.assertEqual(titles.diff_title('feat', '1a2b3c4d5e'), 'Diff review · feat')
-
-    def test_detached_head_names_the_commit(self):
         self.assertEqual(titles.diff_title('HEAD', '1a2b3c4d5e'), 'Diff review · commit 1a2b3c4d')
 
 
 class PageTitleTest(unittest.TestCase):
     """Every source, and pages of older versions (no ``branch``), end up under the same rule."""
 
-    def test_old_titles_of_a_pr_review_read_the_same(self):
-        for old in ('Code review · billing PR #4242', 'Code review · PR #4242', 'Code review findings',
-                    'Review of the billing changes'):
-            data = support.sample_page('p', title=old)
-            self.assertEqual(titles.page_title(data), 'Code review · PR #4242', old)
-
-    def test_a_branch_review_without_a_pr(self):
-        data = support.sample_page('p', title='Code review findings', pr=None)
-        self.assertEqual(titles.page_title(data), 'Code review · feature/rounding')
-
-    def test_a_pinned_commit_without_a_pr(self):
-        data = support.sample_page('p', title='# My report', pr=None, ref='1a2b3c4d5e6f', ref_label='commit 1a2b3c4d')
-        self.assertEqual(titles.page_title(data), 'Code review · commit 1a2b3c4d')
-
-    def test_the_branch_field_wins_over_the_label(self):
-        data = support.sample_page('p', pr=None, branch='main', ref_label='working tree (other)')
-        self.assertEqual(titles.page_title(data), 'Code review · main')
+    def test_the_title_a_stored_page_reads_as(self):
+        pr_title = 'Code review · PR #4242'
+        cases = [  # (case, fields of the page, title)
+            *((f'an old title: {old}', {'title': old}, pr_title) for old in
+              ('Code review · billing PR #4242', pr_title, 'Code review findings', 'Review of the billing changes')),
+            ('a branch review without a PR', {'title': 'Code review findings', 'pr': None},
+             'Code review · feature/rounding'),
+            ('a pinned commit without a PR',
+             {'title': '# My report', 'pr': None, 'ref': '1a2b3c4d5e6f', 'ref_label': 'commit 1a2b3c4d'},
+             'Code review · commit 1a2b3c4d'),
+            ('the branch field wins over the label',
+             {'pr': None, 'branch': 'main', 'ref_label': 'working tree (other)'}, 'Code review · main'),
+        ]
+        for case, fields, title in cases:
+            with self.subTest(case):
+                self.assertEqual(titles.page_title(support.sample_page('p', **fields)), title)
 
     def test_a_diff_review(self):
         for label, ref in (('working tree (feat)', None), ('commit 1a2b3c4d (feat)', '1a2b3c4d5e')):
