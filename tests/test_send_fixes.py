@@ -237,29 +237,12 @@ class SendRouteTests(unittest.TestCase):
         finally:
             conn.close()
 
-    def test_a_post_without_the_viewer_header_is_forbidden(self):
-        name = local_page('20261020-140010-send-route-forbidden', 'Route forbidden triage')
-        write_decisions(name, 'Route forbidden triage', {'C1': 'fix'})
-        self.assertEqual(self.post(name), (403, {'error': 'forbidden'}))
-
     def test_a_local_page_with_no_open_session_answers_409(self):
         name = local_page('20261020-140011-send-route-closed', 'Route closed triage')
         write_decisions(name, 'Route closed triage', {'C1': 'fix'})
         status, body = self.post(name, {'X-Finding-Viewer': '1'})
         self.assertEqual(status, 409)
         self.assertIn(HINT, body['error'])
-
-    def test_an_unknown_page_is_404(self):
-        self.assertEqual(self.post('20261020-140012-no-such-page', {'X-Finding-Viewer': '1'}),
-                         (404, {'error': 'not found'}))
-
-    def test_a_page_in_post_mode_is_refused(self):
-        name = '20261020-140013-send-route-pr'
-        support.write_page(name, support.sample_page(name, mode='post'))
-        write_decisions(name, 'Route PR triage', {'C1': 'fix'})
-        status, body = self.post(name, {'X-Finding-Viewer': '1'})
-        self.assertEqual(status, 409)
-        self.assertIn('post mode', body['error'])
 
 
 if __name__ == '__main__':

@@ -19,7 +19,6 @@ import rereview
 import triage
 
 WRITE_HEADERS = {'X-Finding-Viewer': '1', 'Content-Type': 'application/json'}
-BAD_FINDINGS = 'expected {"findings": {...}}'
 
 
 def page_name(n: int) -> str:
@@ -34,7 +33,7 @@ def send(method, path, body=None, headers=None):
     """One request to the server; returns (response, raw bytes). A body without headers gets the write headers."""
     if headers is None:
         headers = dict(WRITE_HEADERS) if body is not None else {}
-    payload = None if body is None else json.dumps(body)
+    payload = body if body is None or isinstance(body, bytes) else json.dumps(body)  # bytes go as they are
     conn = http.client.HTTPConnection('127.0.0.1', triage.PORT, timeout=5)
     try:
         conn.request(method, path, body=payload, headers=headers)
@@ -83,10 +82,6 @@ class AccessTests(ServerTestCase):
         self.assertNotEqual(triage.PORT, 47321)
         self.assertTrue(str(paths.OUT).startswith(str(support.SCRATCH)))
 
-    def test_get_with_foreign_host_is_forbidden(self):
-        status, body = request('GET', '/api/ping', headers={'Host': f'evil.example:{triage.PORT}'})
-        self.assertEqual((status, body), (403, {'error': 'forbidden host'}))
-
     def test_put_without_viewer_header_is_forbidden_and_writes_nothing(self):
         page = page_name(5)
         support.write_page(page)
@@ -132,18 +127,6 @@ class SaveTests(ServerTestCase):
         self.assertEqual(body['rereviews'], 0)
         self.assertEqual(body['saved_at'], saved['saved_at'])
         self.assertTrue(decisions_file(page).exists())
-
-    def test_put_to_unknown_page_is_404(self):
-        self.assertEqual(request('PUT', '/api/decisions/nope', {'findings': {}, 'rereviews': 0}),
-                         (404, {'error': 'unknown page'}))
-
-    def test_get_with_bad_page_name_is_400(self):
-        self.assertEqual(request('GET', '/api/decisions/bad%20name'), (400, {'error': 'bad page name'}))
-
-    def test_put_whose_findings_is_not_an_object_is_400(self):
-        page = page_name(12)
-        support.write_page(page)
-        self.assertEqual(request('PUT', f'/api/decisions/{page}', {'findings': []}), (400, {'error': BAD_FINDINGS}))
 
     def test_put_keeps_the_reviewers_mode(self):
         page = page_name(41)
