@@ -52,11 +52,17 @@ open restarts once; set it back to `None` when the pin is no longer needed (the 
 
 ## The page
 
-The review page is `web/viewer.html`, `web/viewer.css` and `web/viewer.js`, and the list page is `web/index.html`;
-`web/shared.css` is shared by both. `reviews.viewer_template()` and `reviews.index_page()` inline them at fill time, so
-edit the files under `web/` and keep the placeholders (`/*__SHARED_CSS__*/`, `/*__CSS__*/`, `/*__JS__*/`,
-`/*__DATA__*/`, `__NONCE__`, `__TITLE__`). The diff review is `web/diff.html`, `web/diff.css` and `web/diff.js`
-(`reviews.diff_template()`); it also has `/*__VIEWER_CSS__*/`, which inlines `viewer.css` for the layout and the chat.
+The review page is `web/viewer.html`, `web/viewer.css` and `web/viewer.js`, the diff review is `web/diff.html`,
+`web/diff.css` and `web/diff.js`, and the list page is `web/index.html`. `web/shared.css` is shared by all three.
+`reviews.viewer_template()`, `reviews.diff_template()` and `reviews.index_page()` inline them at fill time, so edit the
+files under `web/` and keep the placeholders (`/*__SHARED_CSS__*/`, `/*__CSS__*/`, `/*__SHARED_JS__*/`, `/*__JS__*/`,
+`/*__DATA__*/`, `__NONCE__`, `__TITLE__`); the diff review also has `/*__VIEWER_CSS__*/`, which inlines `viewer.css` for
+the layout and the chat.
+
+What the review page and the diff review both do is in `web/shared.js`, which goes into each one's script block before
+its own script: one scope, under the `'use strict'` at the top of `shared.js`. It only declares; each page decides what
+runs and when. Where the two differ, a page defines the constant or function that `shared.js` lists in its first
+comment. The list page does not take it.
 
 ## A test server by hand
 
@@ -98,7 +104,7 @@ Any other `gh` call exits 1. To stop the server, send
   synthetic fixtures instead.
 - Drive a browser without asking the maintainer first. When it is agreed, use headless Chrome only, with
   `--use-mock-keychain`. Until then, check the front end by reading the code and with `curl` against a test server.
-- Remove the `file://` fallback of the page (`SERVED` in `web/viewer.js`), or start a child `claude` without
+- Remove the `file://` fallback of the page (`SERVED` in `web/shared.js`), or start a child `claude` without
   `FINDING_VIEWER_CHILD=1`.
 
 ## The plugin

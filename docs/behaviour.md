@@ -173,7 +173,7 @@ A `ThreadingHTTPServer` on `127.0.0.1:47321` (the `port` setting changes it).
   index and the pages are sent with a `Content-Security-Policy` under which a script runs only if it carries that
   response's nonce (the inline script, and on review pages the three cdnjs libraries, which also carry SRI hashes).
 - **Pages are served with the current template** (`reviews.page_html()`): the server reads the page's `review.json` and
-  fills today's template (`web/viewer.html` with `shared.css`, `viewer.css` and `viewer.js` put in), so page changes
+  fills today's template (`web/viewer.html` with `shared.css`, `viewer.css`, `shared.js` and `viewer.js` put in), so page changes
   reach old reviews. `page.html` is only for `file://`. The stored files are not rewritten. `store.page_data()` fills
   the fields older pages lack: `page`, `pr` (from a `PR #N` title) and `session_id`, and sets the title by the rule
   below ([Page titles](#page-titles)), so older pages read like new ones.
@@ -454,7 +454,8 @@ One thread per finding, stored in `out/<page>/chat.json`; each thread keeps its 
 - **Context mode** (⚙ panel, `settings.json`): `finding` starts a fresh session that knows only the finding; `fork` runs
   `--resume <review-session> --fork-session`, inheriting the whole review conversation (about 157k tokens for a real
   review). If the review transcript is gone, it falls back to `finding` and says so. The same panel's `shortcuts`
-  switch, also in `settings.json`, turns the review pages' single-key shortcuts off for speech input.
+  switch, also in `settings.json`, turns the single-key shortcuts of the review page and of the diff review off for speech
+  input. It is set from the review page's panel.
 - **Progress**: the page polls `/api/chat/<page>` every second while a reply is pending; tool calls show as steps
   ("Reading foo.py"). Stop (Running panel) ends the worker and adds "Stopped by you." to the thread; the thread keeps
   the session it had before.

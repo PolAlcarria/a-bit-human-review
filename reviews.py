@@ -39,15 +39,16 @@ def _inline(page: str, **parts: str) -> str:
 
 
 def viewer_template() -> str:
-    """The review page's template as one file: web/viewer.html with shared.css, viewer.css and viewer.js put in its
-    <style> and <script> blocks, so the served page and page.html need nothing beside them."""
-    return _inline(_web('viewer.html'), SHARED_CSS='shared.css', CSS='viewer.css', JS='viewer.js')
+    """The review page's template as one file: web/viewer.html with shared.css, viewer.css, shared.js and viewer.js put
+    in its <style> and <script> blocks, so the served page and page.html need nothing beside them."""
+    return _inline(_web('viewer.html'), SHARED_CSS='shared.css', CSS='viewer.css', SHARED_JS='shared.js', JS='viewer.js')
 
 
 def diff_template() -> str:
     """The diff review's template: web/diff.html with shared.css, viewer.css (the layout and chat it shares with the
-    review page), diff.css and diff.js put in."""
-    return _inline(_web('diff.html'), SHARED_CSS='shared.css', VIEWER_CSS='viewer.css', CSS='diff.css', JS='diff.js')
+    review page), diff.css, shared.js and diff.js put in."""
+    return _inline(_web('diff.html'), SHARED_CSS='shared.css', VIEWER_CSS='viewer.css', CSS='diff.css',
+                   SHARED_JS='shared.js', JS='diff.js')
 
 
 def index_page(nonce: str) -> str:
