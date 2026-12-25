@@ -3,7 +3,7 @@
 Importing it builds a scratch environment and points the tool at it, so nothing a test runs reaches the real data
 folder, the real ~/.claude, the live port 47321, or the network:
 
-- FINDING_VIEWER_DATA is a fresh temp folder that already has out/, so paths.migrate_if_needed never moves anything;
+- FINDING_VIEWER_DATA is a fresh temp folder that already has out/;
 - HOME is a fake home with an empty ~/.claude/projects and ~/.claude/sessions;
 - FINDING_VIEWER_PORT is a free port;
 - tests/stubs (fake claude and gh) comes first on PATH;
@@ -53,9 +53,8 @@ for _d in (OUT, HOME / '.claude' / 'projects', HOME / '.claude' / 'sessions', WO
 
 def _cleanup() -> None:
     """End every worker the tests started, then remove the scratch folder. A worker still running once the folder is
-    gone would re-create DATA without out/, and paths.migrate_if_needed would then move the code folder's out/ into it.
-    Each worker's command line names its job spec under SCRATCH, and it leads its own process group, so the stub claude
-    it runs goes with it. When the processes cannot be listed, the folder stays: its out/ keeps any worker harmless."""
+    gone would re-create it. Each worker's command line names its job spec under SCRATCH, and it leads its own process
+    group, so the stub claude it runs goes with it. When the processes cannot be listed, the folder stays."""
     try:
         listing = subprocess.run(['ps', '-axo', 'pid=,command='], capture_output=True, text=True, timeout=10).stdout
     except (OSError, subprocess.SubprocessError):

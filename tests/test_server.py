@@ -1,6 +1,5 @@
 import support  # noqa: F401  first: points the tool at a scratch environment before it is imported
 
-import contextlib
 import http.client
 import json
 import os
@@ -12,7 +11,6 @@ import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from unittest import mock
 
 import paths
 import rereview
@@ -286,45 +284,6 @@ class ServerVersionTest(unittest.TestCase):
             self.assertEqual(triage.source_version(root), v2)
             (root / 'web' / 'new.js').write_text('let n = 1;\n')
             self.assertNotEqual(triage.source_version(root), v2)
-
-    @contextlib.contextmanager
-    def ping_stub(self, body):
-        """A server on the test port that answers every GET with ``body``, standing in for the review server's ping."""
-
-        class Handler(BaseHTTPRequestHandler):
-            def do_GET(self):  # noqa: N802 — the name http.server calls
-                data = json.dumps(body).encode('utf-8')
-                self.send_response(200)
-                self.send_header('Content-Type', 'application/json')
-                self.send_header('Content-Length', str(len(data)))
-                self.end_headers()
-                self.wfile.write(data)
-
-            def log_message(self, *args):  # keep the test output quiet
-                pass
-
-        server = ThreadingHTTPServer(('127.0.0.1', triage.PORT), Handler)
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        try:
-            yield
-        finally:
-            server.shutdown()
-            thread.join(5)
-            server.server_close()
-
-    def test_replace_old_server_replaces_only_a_finding_viewer_server_of_other_code(self):
-        cases = [
-            ('nothing listens', None, 0),
-            ('a server of this code', {'app': 'finding-viewer', 'version': triage.SERVER_VERSION}, 0),
-            ('a server of old code', {'app': 'finding-viewer', 'version': 22}, 1),
-            ('another app on the port', {'app': 'something-else', 'version': 1}, 0),
-        ]
-        for name, body, expected_calls in cases:
-            with self.subTest(name), mock.patch.object(triage, 'ensure_server') as ensure:
-                with (self.ping_stub(body) if body is not None else contextlib.nullcontext()):
-                    triage.replace_old_server()
-                self.assertEqual(ensure.call_count, expected_calls)
 
 
 def stop_spawned_server() -> None:

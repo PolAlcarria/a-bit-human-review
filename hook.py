@@ -40,6 +40,7 @@ EXPLICIT_RE = re.compile(r'(?<![\w/.-])/(?:a-bit-human-review:)?findings\b')
 COMMAND_TAG_RE = re.compile(r'<(command-name|command-message|local-command-[\w-]+)>.*?</\1>', re.S)
 # Claude running /findings itself during the turn: the Skill tool, or the command's own script in a Bash call.
 FINDINGS_SKILL_RE = re.compile(r'^(?:[\w.-]+:)?findings$')
+# The subcommands left out open no page; migrate is gone, but an old transcript can still hold it.
 FINDINGS_BASH_RE = re.compile(
     r'\bpython3?\s+(?:\'[^\']*|"[^"]*|\S*)finding_viewer\.py'
     r'(?![\'"]?\s+(?:hook|inject|session|serve|render|job|decisions|on|off|doctor|install|uninstall|migrate)\b)')

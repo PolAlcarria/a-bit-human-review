@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-25
+
+### Removed
+- The `migrate` command and the automatic move of data from old versions: an `out/` folder beside the code, and pages
+  kept as flat `out/<page>.*` files. Such files are left untouched but no longer read; to convert them, run 0.9.1 once
+  before updating.
+
 ## [0.9.1] - 2026-12-22
 
 ### Fixed

@@ -71,9 +71,8 @@ def _listed_files(found) -> list:
 
 
 def source_version(root: Path = paths.CODE) -> str:
-    """A SHA-1 over the server's code: every *.py directly in ``root`` (the modules; tests/ and the data folder's
-    links are not code the server runs) and every file under ``root``/web whose path has no dot name (.DS_Store,
-    editor swap files), sorted by path, each with its path. Any change to them gives another version, so
+    """A SHA-1 over the server's code: every *.py directly in ``root`` (the modules; tests/ is not code the server
+    runs) and every file under ``root``/web whose path has no dot name (.DS_Store, editor swap files), sorted by path, each with its path. Any change to them gives another version, so
     ensure_server replaces a server still running the old code. An entry that cannot be listed or read is left out
     rather than stopping the import (the hooks import this module)."""
     web = root / 'web'
@@ -355,8 +354,6 @@ ROUTES = [
 
 
 def serve() -> int:
-    paths.migrate_if_needed()
-    paths.migrate_layout()
     paths.OUT.mkdir(parents=True, exist_ok=True)
     started = time.monotonic()
     while True:
@@ -416,14 +413,6 @@ def ensure_server() -> bool:
         if info and info.get('version') == SERVER_VERSION:
             return True
     return False
-
-
-def replace_old_server() -> None:
-    """Replace a server that runs other code (``ensure_server``); start none when no server answers. The layout
-    migration calls it: a server still running the old code reads the files it just moved."""
-    info = _call('GET', '/api/ping')
-    if info and info.get('app') == 'finding-viewer' and info.get('version') != SERVER_VERSION:
-        ensure_server()
 
 
 def activity(page: str) -> dict:

@@ -245,8 +245,7 @@ class CmdDiffTest(unittest.TestCase):
         self.assertIn('Usage', printed.call_args[0][0])
 
     def test_main_routes_diff(self):
-        with mock.patch.object(finding_viewer, 'cmd_diff', return_value=0) as cmd, \
-                mock.patch.object(finding_viewer.paths, 'migrate_if_needed'), mock.patch.object(finding_viewer.paths, 'migrate_layout', return_value=None):
+        with mock.patch.object(finding_viewer, 'cmd_diff', return_value=0) as cmd:
             self.assertEqual(finding_viewer.main(['finding_viewer.py', 'diff', 'origin/main']), 0)
         cmd.assert_called_once_with(['origin/main'])
 
