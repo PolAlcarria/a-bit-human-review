@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.10.1] - 2026-12-25
+
+### Fixed
+- The list of findings shows the line once (`billing.py:14`, not `billing.py:14:14`) when the file was not found,
+  and a GitHub link to several lines keeps its last one.
+
 ## [0.10.0] - 2026-12-25
 
 ### Removed

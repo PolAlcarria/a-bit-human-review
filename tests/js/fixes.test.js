@@ -140,3 +140,10 @@ test('review page: a send refusal goes once another send has been made, also one
   await p.flush();
   assert.equal(p.$('#send-why').hidden, true);
 });
+
+test('review page: a location whose file was not found shows its line once in the list', async () => {
+  for (const [raw, start, end] of [['src/gone.py:14', 14, 14], ['src/gone.py:3-5', 3, 5]]) {
+    const p = await load('viewer', { data: d => { d.findings[0].locations = [{ raw, path: null, start, end, ambiguous: [] }]; } });
+    assert.ok(p.$$('#list .item .l').some(e => e.textContent === raw), p.$$('#list .item .l').map(e => e.textContent).join(' | '));
+  }
+});

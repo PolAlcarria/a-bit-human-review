@@ -926,7 +926,7 @@ function renderList() {
     for (const [f, i] of items) {
       const s = f.severity;
       const loc = f.locations.find(l => l.path) || f.locations[0];
-      const where = (loc ? `${loc.path ? base(loc.path) : loc.raw}:${loc.start}${loc.end > loc.start ? '–' + loc.end : ''}` : 'no code anchor')
+      const where = (!loc ? 'no code anchor' : !loc.path ? loc.raw : `${base(loc.path)}:${loc.start}${loc.end > loc.start ? '–' + loc.end : ''}`)
         + ({ new: ' · new', changed: ' · changed' }[f.rereview?.status] || '');
       const st = statusOf(f);
       const postSays = isFixed(f) ? 'Marked Post, but fixed, so not posted' : done ? done.word : 'Will be posted';
