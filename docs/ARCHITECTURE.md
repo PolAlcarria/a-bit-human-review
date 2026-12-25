@@ -46,10 +46,6 @@ Five stages: **detect** a review, **render** a page (finding the reviewed repo a
 **jobs** that outlive the server ([Background jobs](behaviour.md#background-jobs)).
 
 - Hooks return at once. They log their own errors to `viewer.log` and swallow them.
-- After a run that folds flat pages into their folders (`paths.migrate_layout()`), the hook or command that ran it first
-  calls `triage.replace_old_server()`: it pings the server, and calls `ensure_server()` only when a finding-viewer
-  server of another version answers, so a server still running the old code is replaced. It never starts a server when
-  none runs. That one run can take up to about 4 s, the only exception to "return at once".
 - Render, server and workers are detached (`start_new_session=True`), so a server restart kills none of them.
 - Files that the server and its workers both write (job states, chats, drafts, decisions) are replaced atomically, and
   each read-modify-write holds an `fcntl.flock` on a sidecar in the page folder's `locks/` (`jobs.locked`,
@@ -62,7 +58,7 @@ Three layers: the entry point, the feature modules that do the work, and the sha
 
 | Layer | Module | Holds |
 |---|---|---|
-| entry point | `finding_viewer.py` | The CLI (`hook`, `inject`, `open`, `list`, `decisions`, `serve`, `migrate`, `render`, `job`, `doctor`, `install`, `uninstall`); opening a page in the browser |
+| entry point | `finding_viewer.py` | The CLI (`hook`, `inject`, `open`, `list`, `decisions`, `serve`, `render`, `job`, `doctor`, `install`, `uninstall`); opening a page in the browser |
 | feature | `hook.py` | The Stop hook: when it acts (`trigger`: `EXPLICIT_RE`, `MENTION_RE`), the transcript read into turns, the review and its PR found in the turn ([Detecting a review](behaviour.md#detecting-a-review-the-stop-hook)); owns `state.json`, the fingerprints already shown |
 | feature | `parse.py` | The regex parser for markdown reviews |
 | feature | `extract.py` | Claude reading the findings out of any review ([Building a page](behaviour.md#building-a-page-render)) |
@@ -86,7 +82,7 @@ Three layers: the entry point, the feature modules that do the work, and the sha
 | plugin | `hooks/hooks.json` | The SessionStart hook (`finding_viewer.py session`, 5 s: `updates.py`, the once-a-day newer-version notice, cached in `update_check.json`), the Stop hook (`finding_viewer.py hook`, 15 s) and the UserPromptSubmit hook (`inject`, 10 s) |
 | plugin | `skills/findings/SKILL.md` | The `/a-bit-human-review:findings` command; `install` derives `~/.claude/commands/findings.md` from it |
 | shared | `config.py` | Settings, read from `config.json` in the data folder; each key is overridable by its `FINDING_VIEWER_*` variable; keys that take one of a few words (`CHOICES`) and whole numbers in a range (`RANGES`) |
-| shared | `paths.py` | Where the code and the data live; `log` appends to `viewer.log`; the one-time move of an old checkout's data, and `migrate_layout`, the one-time move of flat pages into a folder each, both under `.migrate.lock` |
+| shared | `paths.py` | Where the code and the data live; `log` appends to `viewer.log` |
 | shared | `severity.py` | The severities, their id letters and labels, the words reviews use for them |
 | shared | `titles.py` | The page title, one rule for every source and both kinds (`code_title`, `diff_title`, `page_title`): `render` builds pages with it and `store.page_data` reads every page under it ([Page titles](behaviour.md#page-titles)) |
 | shared | `store.py` | Review data on disk: each page's folder `out/<page>/` (`page_dir`, `pages`, `exists`), `page_data` (reads `review.json`, the one way review data is read), the triage and chat files (`decisions.json`, `chat.json`), the checkout of the reviewed commit (`worktrees/`: `review_checkout`, its per-worktree lock `worktree_lock`, `release_checkout` for a finished review and pruning for the others), `default_base`, `git`, `has_commit`, `gh` and `gh_json` (running git and gh) and `unquote_path` (a file name git quoted in a patch) |
@@ -268,7 +264,6 @@ Every path is in the data folder: `FINDING_VIEWER_DATA`, else `CLAUDE_PLUGIN_DAT
 | `worktrees/.locks/<sha12>.kept` | The reason last logged for keeping that worktree, so `viewer.log` says it once | until the worktree goes |
 | `clones/<owner>/<repo>` | Clones of reviewed repos not found on this machine | kept; delete freely |
 | `viewer.log` | Server starts, hook / render / chat / job errors, workers' output | |
-| `.migrate.lock` | Empty lock held while an old checkout's data moves into the data folder, or while flat pages get their folders | |
 
 ## Known gaps
 
@@ -295,8 +290,3 @@ Every path is in the data folder: `FINDING_VIEWER_DATA`, else `CLAUDE_PLUGIN_DAT
   its state gone and writes nothing. Taking its page lock re-creates `out/<page>/locks/` with an empty `rereview.lock`,
   and with it the folder `out/<page>/`, which has no `page.html`. `prune` and the list ignore it, since they count only
   folders that hold a `page.html`, and nothing removes it.
-- A render still running the old version across an update writes a flat `out/<page>.html`, which the next run folds into
-  its folder. A job worker (draft, side chat or re-review) still running the old version finds its flat state file gone,
-  so it writes nothing more; the server then reads the last state that was folded in, shows the job running until its
-  process ends, and then reads it as failed, so its result is lost. An empty `<page>.<name>.lock` that it leaves is
-  folded into `locks/` too.

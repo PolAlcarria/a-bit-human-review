@@ -15,8 +15,6 @@
   finding_viewer.py session            SessionStart hook (plugin only). Says when a newer version is out, at most once
                                        a day; the update_check setting turns it off (updates.py).
   finding_viewer.py serve              Run the localhost server that serves pages and stores triage.
-  finding_viewer.py migrate            Move the runtime data from beside the code into the data directory, and give each
-                                       review page its own folder (paths.py).
   finding_viewer.py doctor             Check the machine and the wiring: one PASS / WARN / FAIL line per check.
   finding_viewer.py install            Register the hooks and /findings in ~/.claude for this copy (not for a plugin).
   finding_viewer.py uninstall          Remove them again (any copy's); the data stays.
@@ -130,29 +128,8 @@ def cmd_list(message: str = 'Opened all reviews') -> int:
 
 def main(argv: list[str]) -> int:
     cmd = argv[1] if len(argv) > 1 else 'open'
-    if cmd == 'migrate':
-        line, old = paths.migrate_if_needed(), paths.CODE / 'out'
-        if not line and old.is_dir() and old.resolve() != paths.OUT.resolve():
-            kind = f'links to {old.resolve()}' if old.is_symlink() else 'is a folder'
-            line = f'not moved: {old} {kind}, apart from {paths.OUT}; move what you need from it by hand'
-        layout = paths.migrate_layout()
-        if layout:
-            try:
-                triage.replace_old_server()  # a server still running the old code reads the files that just moved
-            except Exception as exc:  # noqa: BLE001 — report the migration whatever happens here
-                log(f'replace old server: {exc!r}')
-        print('\n'.join(filter(None, (line, layout))) or f'Nothing to migrate: the runtime data is in {paths.DATA}.')
-        return 0 if (not line or line.startswith('moved')) and \
-            (not layout or (layout.startswith('gave') and '; could not move' not in layout)) else 1
     if cmd in ('doctor', 'install', 'uninstall'):
         return {'doctor': setup_cmds.doctor, 'install': setup_cmds.install, 'uninstall': setup_cmds.uninstall}[cmd]()
-    if cmd not in ('hook', 'inject', 'session') or not os.environ.get('FINDING_VIEWER_CHILD'):  # a child claude's hooks stay quiet
-        paths.migrate_if_needed()
-        if paths.migrate_layout() and cmd != 'serve':
-            try:
-                triage.replace_old_server()  # a server still running the old code reads the files that just moved
-            except Exception as exc:  # noqa: BLE001 — the hooks run this first and must never fail
-                log(f'replace old server: {exc!r}')
     if cmd == 'hook':
         try:
             return hook.cmd_hook()

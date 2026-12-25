@@ -673,16 +673,3 @@ drafts), `clones/`, `worktrees/`, `settings.json`, `state.json`, `inject_state.j
 `FINDING_VIEWER_DATA` when set; else `CLAUDE_PLUGIN_DATA`, which Claude Code sets for a plugin (its folder is under
 `~/.claude/plugins/data/`, and `claude plugin uninstall` deletes it unless `--keep-data` is given); else
 `~/.local/share/a-bit-human-review`. `config.json` (optional settings, see README) lives there too.
-
-An older checkout kept this data beside the code: the first run of this version moves `out/` and the four files there by
-itself (`finding_viewer.py migrate` does it on demand) and leaves symlinks in their old place, so a server or job still
-running the old version keeps working. The old `clones/` and `worktrees/` stay where they are, as caches: new ones are
-made in the data folder, while pages built from an old clone and side chats started before keep reading the old ones.
-
-Older versions also kept each page as flat files in `out/` (`out/<page>.html`, `out/<page>.decisions.json`, and so on).
-The first run of this version gives each page its own folder (`paths.migrate_layout()`, also
-`finding_viewer.py migrate`), under `.migrate.lock`, and folds in any flat file that a process still running the old
-version writes later. Nothing is lost: the files are moved, and `review.json` is read out of each page's data block.
-After a run that folds pages into their folders, the hook or command that ran it first replaces a server that runs other
-code (`triage.replace_old_server()`, only when a finding-viewer server of another version answers), so that one run can
-take up to about 4 s. `finding_viewer.py migrate` does the same.
