@@ -162,5 +162,13 @@ class AssignIdsTest(unittest.TestCase):
         self.assertEqual([f['id'] for f in parse.assign_ids(items)], ['W1', 'S1', 'Q1', 'W2'])
 
 
+class BlobLinkTest(unittest.TestCase):
+    def test_a_github_link_is_named_by_its_file_and_lines(self):
+        link = 'https://github.com/acme/billing/blob/0123abc/src/a.py'
+        for lines, raw in (('#L3', 'src/a.py:3'), ('#L3-L9', 'src/a.py:3-9')):
+            with self.subTest(lines=lines):
+                self.assertEqual([a['raw'] for a in parse.find_anchors(f'See {link}{lines} here.')], [raw])
+
+
 if __name__ == '__main__':
     unittest.main()

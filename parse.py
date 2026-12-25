@@ -45,8 +45,9 @@ def find_anchors(text: str) -> list[dict]:
             key = (m.group(1), start, end)
             if start > 0 and key not in seen and end >= start:
                 seen.add(key)
-                anchors.append({'raw': m.group(0) if rx is ANCHOR_RE else f'{m.group(1)}:{start}',
-                                'path': m.group(1), 'start': start, 'end': min(end, start + 400), 'pos': m.start()})
+                raw = m.group(0) if rx is ANCHOR_RE else f'{m.group(1)}:{start}' + (f'-{end}' if end > start else '')
+                anchors.append({'raw': raw, 'path': m.group(1), 'start': start, 'end': min(end, start + 400),
+                                'pos': m.start()})
     anchors.sort(key=lambda a: a['pos'])
     return anchors
 
